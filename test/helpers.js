@@ -50,3 +50,24 @@ export function objectCount(ts) {
   for (const sub of fs.readdirSync(ts.store.objectsDir)) n += fs.readdirSync(path.join(ts.store.objectsDir, sub)).length;
   return n;
 }
+
+/** A clock the test controls: ts = open(dir, { now: clock.now }); clock.advance(60_000). */
+export function makeClock(start = Date.now()) {
+  const clock = { t: start, now: () => clock.t, advance: (ms) => (clock.t += ms) };
+  return clock;
+}
+
+/** Everything in a folder except .timestone, as { "relative/path": "contents" } (to compare before/after). */
+export function folderContents(root) {
+  const out = {};
+  const visit = (rel) => {
+    for (const entry of fs.readdirSync(path.join(root, rel), { withFileTypes: true })) {
+      const child = rel ? `${rel}/${entry.name}` : entry.name;
+      if (child === '.timestone') continue;
+      if (entry.isDirectory()) visit(child);
+      else out[child] = fs.readFileSync(path.join(root, child), 'utf8');
+    }
+  };
+  visit('');
+  return out;
+}

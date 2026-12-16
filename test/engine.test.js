@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Timestone } from '../src/engine.js';
-import { tempFolder, write, remove, open, history, allVersions, kinds, sleep, waitFor, objectCount, FAST } from './helpers.js';
+import { tempFolder, write, remove, open, history, allVersions, kinds, sleep, waitFor, objectCount, makeClock, FAST } from './helpers.js';
 
 /** Run a test body with a fresh folder; always closes the engine and cleans up. */
 function folderTest(name, body, openOpts) {
@@ -473,6 +473,67 @@ test('very long paths (past the old 260-character limit) are saved', async () =>
     assert.equal((await ts.store.get(history(ts, rel)[0].hash)).toString(), 'long path contents');
   } finally {
     await ts.close();
+    cleanup();
+  }
+});
+
+// ------------------------------------------------------------------ when did a catch-up change happen?
+
+test('catch-up uses the file\'s modified time, but only if it is after its last version and not in the future', async () => {
+  const { dir, cleanup } = tempFolder();
+  const clock = makeClock();
+  const mtimeOf = (rel) => Math.floor(fs.statSync(path.join(dir, rel)).mtimeMs);
+  const setMtime = (rel, ms) => fs.utimesSync(path.join(dir, rel), new Date(ms), new Date(ms));
+  try {
+    let ts = open(dir, { now: clock.now });
+    write(dir, 'sensible.txt', 'v1');
+    write(dir, 'older-than-last-version.txt', 'v1');
+    write(dir, 'from-the-future.txt', 'v1');
+    write(dir, 'goes-away.txt', 'v1');
+    await ts.scan();
+    const baselineMs = clock.t;
+    await ts.close(); // timestone is off for an hour
+    clock.advance(3_600_000);
+    const now = clock.t;
+
+    write(dir, 'sensible.txt', 'v2');
+    setMtime('sensible.txt', baselineMs + 600_000); // edited 10 minutes after the baseline
+    write(dir, 'older-than-last-version.txt', 'v2');
+    setMtime('older-than-last-version.txt', baselineMs - 5000); // clock says "before the baseline": can't be trusted
+    write(dir, 'from-the-future.txt', 'v2');
+    setMtime('from-the-future.txt', now + 86_400_000); // a day ahead: can't be trusted
+    write(dir, 'new-while-off.txt', 'hello');
+    setMtime('new-while-off.txt', baselineMs + 1_200_000); // a new file has no earlier version to contradict
+    remove(dir, 'goes-away.txt'); // a delete has no modified time at all
+
+    ts = open(dir, { now: clock.now });
+    await ts.scan();
+    const last = (rel) => history(ts, rel).at(-1);
+    assert.equal(last('sensible.txt').kind, 'modify');
+    assert.equal(last('sensible.txt').time_ms, mtimeOf('sensible.txt'));
+    assert.equal(last('older-than-last-version.txt').time_ms, now);
+    assert.equal(last('from-the-future.txt').time_ms, now);
+    assert.equal(last('new-while-off.txt').kind, 'add');
+    assert.equal(last('new-while-off.txt').time_ms, mtimeOf('new-while-off.txt'));
+    assert.equal(last('goes-away.txt').kind, 'delete');
+    assert.equal(last('goes-away.txt').time_ms, now);
+    await ts.close();
+  } finally {
+    cleanup();
+  }
+});
+
+test('the very first baseline uses "now", not the files\' old modified times', async () => {
+  const { dir, cleanup } = tempFolder();
+  const clock = makeClock();
+  try {
+    write(dir, 'old.txt', 'from years ago');
+    fs.utimesSync(path.join(dir, 'old.txt'), new Date(2019, 0, 1), new Date(2019, 0, 1));
+    const ts = open(dir, { now: clock.now });
+    await ts.scan();
+    assert.equal(history(ts, 'old.txt')[0].time_ms, clock.t);
+    await ts.close();
+  } finally {
     cleanup();
   }
 });

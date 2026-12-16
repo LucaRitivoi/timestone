@@ -29,7 +29,7 @@ test('unknown commands and options get a friendly message', () => {
 });
 
 test('commands from later milestones say so instead of failing mysteriously', () => {
-  const r = run(['restore', 'x.txt', '--to', '2h ago']);
+  const r = run(['prune']);
   assert.equal(r.status, 1);
   assert.match(r.stderr, /isn't built yet/);
 });
@@ -83,6 +83,49 @@ test('watch for real: baseline, live change, then status (also after the process
     assert.match(after.stdout, /Running:\s+no/, 'a killed process must not look like it is still running');
     assert.match(after.stdout, /Versions:\s+3\b/);
     assert.match(after.stdout, /Files:\s+2 tracked/);
+  } finally {
+    cleanup();
+  }
+});
+
+test('restore from the command line, then undo it with the command it prints', async () => {
+  const { dir, cleanup } = tempFolder('ts restore cli'); // a space in the name, on purpose
+  try {
+    const { Timestone } = await import('../src/engine.js');
+    const ts = Timestone.open(dir, { debounceMs: 50 });
+    write(dir, 'notes/essay.txt', 'first draft');
+    await ts.scan();
+    const t1 = ts.db.history('notes/essay.txt')[0].time_ms;
+    await sleep(30);
+    write(dir, 'notes/essay.txt', 'second draft');
+    await ts.snapshotPath('notes/essay.txt');
+    await ts.close();
+
+    // run from a sub-folder, as someone would: timestone finds the watched folder above it
+    const iso = (ms) => { const d = new Date(ms); const p = (n, w = 2) => String(n).padStart(w, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${p(d.getMilliseconds(), 3)}`; };
+    const r = run(['restore', 'essay.txt', '--to', iso(t1)], path.join(dir, 'notes'));
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /Restored notes\/essay\.txt/);
+    assert.equal(fs.readFileSync(path.join(dir, 'notes', 'essay.txt'), 'utf8'), 'first draft');
+
+    const undoLine = r.stdout.split('\n').find((l) => l.includes('timestone restore'));
+    const [, file, to] = /restore "([^"]+)" --to "([^"]+)"/.exec(undoLine);
+    const u = run(['restore', file, '--to', to], dir);
+    assert.equal(u.status, 0, u.stderr);
+    assert.equal(fs.readFileSync(path.join(dir, 'notes', 'essay.txt'), 'utf8'), 'second draft');
+  } finally {
+    cleanup();
+  }
+});
+
+test('restore explains itself when something is off', () => {
+  const { dir, cleanup } = tempFolder();
+  try {
+    assert.equal(run(['restore'], dir).status, 2);
+    assert.match(run(['restore', 'a.txt'], dir).stderr, /Usage: timestone restore/);
+    const outside = run(['restore', 'a.txt', '--to', '2h ago'], dir);
+    assert.equal(outside.status, 1);
+    assert.match(outside.stderr, /not inside a folder that timestone has watched/);
   } finally {
     cleanup();
   }

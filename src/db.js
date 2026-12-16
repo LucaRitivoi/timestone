@@ -83,7 +83,59 @@ export class VersionDB {
       counts: db.prepare(`SELECT COUNT(*) AS versions, MIN(time_ms) AS oldest, MAX(time_ms) AS newest FROM versions`),
       liveCount: db.prepare(`SELECT COUNT(*) AS n FROM versions WHERE id IN (${LATEST_IDS}) AND kind != 'delete'`),
       labelCount: db.prepare('SELECT COUNT(*) AS n FROM labels'),
+      stateAt: db.prepare(
+        `SELECT * FROM versions WHERE id IN (SELECT MAX(id) FROM versions WHERE time_ms <= ? GROUP BY path)`,
+      ),
+      versionAt: db.prepare('SELECT * FROM versions WHERE path = ? AND time_ms <= ? ORDER BY id DESC LIMIT 1'),
+      getVersion: db.prepare('SELECT * FROM versions WHERE id = ?'),
+      history: db.prepare('SELECT * FROM versions WHERE path = ? ORDER BY id'),
+      times: db.prepare('SELECT time_ms FROM versions ORDER BY id DESC LIMIT ?'),
+      since: db.prepare('SELECT * FROM versions WHERE id > ? ORDER BY id LIMIT ?'),
+      maxId: db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM versions'),
+      addLabel: db.prepare('INSERT INTO labels (time_ms, text) VALUES (?, ?)'),
+      labels: db.prepare('SELECT * FROM labels ORDER BY time_ms, id'),
     });
+  }
+
+  /** Every path's newest row at or before `timeMs` (deleted files appear as kind 'delete'). */
+  stateAt(timeMs) {
+    return this.stmts.stateAt.all(timeMs);
+  }
+
+  /** What one path looked like at `timeMs`: its newest row at or before then, or undefined. */
+  versionAt(path, timeMs) {
+    return this.stmts.versionAt.get(path, timeMs);
+  }
+
+  getVersion(id) {
+    return this.stmts.getVersion.get(id);
+  }
+
+  /** All rows of one path, oldest first. */
+  history(path) {
+    return this.stmts.history.all(path);
+  }
+
+  /** Times of the newest `limit` versions, oldest first (for drawing the timeline). */
+  times(limit = 300_000) {
+    return this.stmts.times.all(limit).map((r) => r.time_ms).reverse();
+  }
+
+  /** Rows added after version id `id` (for live updates). */
+  versionsSince(id, limit = 500) {
+    return this.stmts.since.all(id, limit);
+  }
+
+  maxId() {
+    return this.stmts.maxId.get().id;
+  }
+
+  addLabel(timeMs, text) {
+    return Number(this.stmts.addLabel.run(timeMs, text).lastInsertRowid);
+  }
+
+  labels() {
+    return this.stmts.labels.all();
   }
 
   getMeta(key) {
@@ -95,7 +147,7 @@ export class VersionDB {
   }
 
   /** Add a row to the history. `hash` is null for deletes. Returns the new version's id. */
-  insertVersion({ path, time_ms = Date.now(), hash = null, size = 0, kind }) {
+  insertVersion({ path, time_ms, hash = null, size = 0, kind }) {
     const { lastInsertRowid } = this.stmts.insert.run(path, time_ms, hash, size, kind);
     return Number(lastInsertRowid);
   }

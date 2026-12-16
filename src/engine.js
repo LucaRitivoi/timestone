@@ -68,6 +68,7 @@ export class Timestone extends EventEmitter {
     this.dir = path.join(root, '.timestone');
     this.opts = { ...DEFAULTS, ...opts };
     this.readFile = opts.readFile ?? fsp.readFile;
+    this.now = opts.now ?? Date.now; // tests can pass a fake clock
 
     fs.mkdirSync(this.dir, { recursive: true });
     this.config = loadConfig(path.join(this.dir, 'config.json'));
@@ -89,6 +90,11 @@ export class Timestone extends EventEmitter {
     return this.db.caseInsensitive ? rel.toLowerCase() : rel;
   }
 
+  /** The form of a path to compare with (lower-case where the file system ignores case). */
+  key(rel) {
+    return this.#key(rel);
+  }
+
   #log(level, message) {
     this.emit('log', { level, message });
     try {
@@ -108,7 +114,7 @@ export class Timestone extends EventEmitter {
    * Records a new version only if something actually changed. Returns the versions recorded.
    * @param {string} rel path relative to the folder, with forward slashes
    */
-  async snapshotPath(rel, { baseline = false } = {}) {
+  async snapshotPath(rel, { baseline = false, catchUp = false } = {}) {
     if (this.isIgnored(rel)) return [];
     const abs = toAbs(this.root, rel);
 
@@ -147,7 +153,9 @@ export class Timestone extends EventEmitter {
     const latest = this.db.latest(rel);
     if (latest && latest.kind !== 'delete' && latest.hash === hash) return [];
     const kind = !latest ? (baseline ? 'baseline' : 'add') : latest.kind === 'delete' ? 'add' : 'modify';
-    return [this.#record({ path: rel, hash, size: buf.length, kind })];
+    // A change found at startup happened some time ago: use the file's modified time if it makes sense.
+    const time_ms = catchUp && !baseline ? this.#catchUpTime(st.mtimeMs, latest) : undefined;
+    return [this.record({ path: rel, hash, size: buf.length, kind, time_ms })];
   }
 
   #unchanged(rel, hash) {
@@ -155,8 +163,24 @@ export class Timestone extends EventEmitter {
     return Boolean(latest && latest.kind !== 'delete' && latest.hash === hash);
   }
 
-  #record({ path: rel, hash = null, size = 0, kind }) {
-    const time_ms = Date.now();
+  /**
+   * When did a change that we only noticed now really happen? The file's modified time, but only
+   * if that is after the file's last recorded version and not in the future; otherwise "now".
+   */
+  #catchUpTime(mtimeMs, latest) {
+    const now = this.now();
+    const mtime = Math.floor(mtimeMs);
+    return mtime <= now && (!latest || mtime > latest.time_ms) ? mtime : now;
+  }
+
+  /**
+   * Add a row to the history (and tell listeners). A file's versions always move forward in time:
+   * if `time_ms` would not be after the file's previous version, it is nudged to 1 ms after it.
+   */
+  record({ path: rel, hash = null, size = 0, kind, time_ms }) {
+    time_ms ??= this.now();
+    const last = this.db.latest(rel);
+    if (last && time_ms <= last.time_ms) time_ms = last.time_ms + 1;
     const id = this.db.insertVersion({ path: rel, time_ms, hash, size, kind });
     const version = { id, path: rel, time_ms, hash, size, kind };
     this.emit('version', version);
@@ -194,10 +218,10 @@ export class Timestone extends EventEmitter {
     for (const row of this.db.liveFilesUnder(rel)) {
       if (this.isIgnored(row.path)) continue;
       const latest = this.db.latest(row.path);
-      if (latest && latest.kind !== 'delete') out.push(this.#record({ path: row.path, kind: 'delete' }));
+      if (latest && latest.kind !== 'delete') out.push(this.record({ path: row.path, kind: 'delete' }));
     }
     const latest = this.db.latest(rel);
-    if (latest && latest.kind !== 'delete') out.push(this.#record({ path: rel, kind: 'delete' }));
+    if (latest && latest.kind !== 'delete') out.push(this.record({ path: rel, kind: 'delete' }));
     return out;
   }
 
@@ -208,12 +232,12 @@ export class Timestone extends EventEmitter {
   async #handleFolder(rel, baseline) {
     if (this.db.hasLiveFilesUnder(rel)) return [];
     const out = [];
-    for (const file of await this.#walk(rel)) out.push(...(await this.snapshotPath(file, { baseline })));
+    for (const file of await this.walk(rel)) out.push(...(await this.snapshotPath(file, { baseline })));
     return out;
   }
 
   /** All files under a folder (rel '' = the watched folder), skipping ignored ones and links. */
-  async #walk(rel) {
+  async walk(rel) {
     const files = [];
     let entries;
     try {
@@ -225,10 +249,45 @@ export class Timestone extends EventEmitter {
     for (const entry of entries) {
       const child = rel ? `${rel}/${entry.name}` : entry.name;
       if (this.isIgnored(child) || entry.isSymbolicLink()) continue;
-      if (entry.isDirectory()) files.push(...(await this.#walk(child)));
+      if (entry.isDirectory()) files.push(...(await this.walk(child)));
       else if (entry.isFile()) files.push(child);
     }
     return files;
+  }
+
+  /**
+   * Look at one file on disk right now, for restore: { status: 'ok', buf, hash } or
+   * 'absent' / 'folder' / 'skipped' (too big, locked, a link...) with a `reason`.
+   */
+  async readCurrent(rel) {
+    const abs = toAbs(this.root, rel);
+    let st;
+    try {
+      st = await fsp.lstat(abs);
+    } catch (err) {
+      if (isGone(err)) return { status: 'absent' };
+      throw err;
+    }
+    if (st.isDirectory()) return { status: 'folder' };
+    if (!st.isFile()) return { status: 'skipped', reason: 'it is a link or special file' };
+    if (st.size > this.maxBytes) return { status: 'skipped', reason: `it is larger than ${this.config.maxFileSizeMB} MB` };
+    const buf = await this.#readWithRetry(rel, abs);
+    if (buf === null) return { status: 'skipped', reason: 'another program has it locked' };
+    if (buf === GONE) return { status: 'absent' };
+    return { status: 'ok', buf, hash: sha256(buf) };
+  }
+
+  /** Run `fn` when no other save/restore of this same file is running. */
+  exclusive(rel, fn) {
+    const key = this.#key(rel);
+    const previous = this.chains.get(key) ?? Promise.resolve();
+    const run = previous.then(fn);
+    const settled = run.catch(() => {});
+    this.chains.set(key, settled);
+    settled.then(() => {
+      if (this.chains.get(key) === settled) this.chains.delete(key);
+    });
+    return run;
   }
 
   // ---------------------------------------------------------------- baseline and catch-up
@@ -250,17 +309,17 @@ export class Timestone extends EventEmitter {
     };
 
     const seen = new Set();
-    for (const rel of await this.#walk('')) {
+    for (const rel of await this.walk('')) {
       seen.add(this.#key(rel));
       result.files++;
-      tally(await this.snapshotPath(rel, { baseline: first }));
+      tally(await this.snapshotPath(rel, { baseline: first, catchUp: !first }));
     }
     // Files we knew about that are no longer there (or can no longer be seen).
     for (const row of this.db.liveFiles()) {
       if (!seen.has(this.#key(row.path))) tally(await this.snapshotPath(row.path));
     }
 
-    if (first) this.db.setMeta('baseline_ms', Date.now());
+    if (first) this.db.setMeta('baseline_ms', this.now());
     return result;
   }
 
