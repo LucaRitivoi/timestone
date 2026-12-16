@@ -1,0 +1,22 @@
+{
+  "name": "timestone",
+  "version": "0.1.0",
+  "description": "Rewind any folder to any moment. Quietly keeps every version of every file.",
+  "type": "module",
+  "bin": {
+    "timestone": "bin/timestone.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "keywords": ["backup", "version-history", "time-machine", "file-history", "undo"],
+  "license": "MIT"
+}

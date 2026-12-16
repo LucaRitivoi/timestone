@@ -1,0 +1,138 @@
+// The version index (node:sqlite): which file had which contents at which moment.
+// Tables: versions, labels, meta (see docs/SPEC.md). File contents live in the object store.
+import { DatabaseSync } from 'node:sqlite';
+import crypto from 'node:crypto';
+import { TimestoneError } from './util.js';
+
+const SCHEMA_VERSION = 1;
+
+// "Latest version of each path" -- the base of nearly every question we ask.
+const LATEST_IDS = 'SELECT MAX(id) FROM versions GROUP BY path';
+
+/** Smallest string greater than every path inside the folder `prefix` (which ends in "/"). */
+const rangeEnd = (prefix) => prefix.slice(0, -1) + '0'; // "0" is the character right after "/"
+
+export class VersionDB {
+  /**
+   * @param {string} file path of db.sqlite
+   * @param {{caseInsensitive?: boolean}} opts only used when the database is created
+   */
+  constructor(file, { caseInsensitive = process.platform === 'win32' || process.platform === 'darwin' } = {}) {
+    this.db = new DatabaseSync(file);
+    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;');
+
+    const hasMeta = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").get();
+    if (!hasMeta) this.#create(caseInsensitive);
+
+    this.stmts = { getMeta: this.db.prepare('SELECT value FROM meta WHERE key = ?') };
+    const version = Number(this.getMeta('schema_version'));
+    if (version > SCHEMA_VERSION) {
+      throw new TimestoneError(
+        `This folder was saved by a newer timestone (database version ${version}). Please update timestone.`,
+        'ESCHEMA',
+      );
+    }
+    this.caseInsensitive = this.getMeta('case_insensitive') === '1';
+    this.#prepare();
+  }
+
+  #create(caseInsensitive) {
+    // Windows file names ignore case, so paths must compare that way too (chosen once, when created).
+    const collate = caseInsensitive ? 'NOCASE' : 'BINARY';
+    this.db.exec(`
+      BEGIN;
+      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE versions (
+        id      INTEGER PRIMARY KEY AUTOINCREMENT,
+        path    TEXT NOT NULL COLLATE ${collate},
+        time_ms INTEGER NOT NULL,
+        hash    TEXT,
+        size    INTEGER NOT NULL,
+        kind    TEXT NOT NULL CHECK (kind IN ('add', 'modify', 'delete', 'restore', 'baseline'))
+      );
+      CREATE INDEX versions_path ON versions (path, id);
+      CREATE INDEX versions_time ON versions (time_ms);
+      CREATE TABLE labels (
+        id      INTEGER PRIMARY KEY AUTOINCREMENT,
+        time_ms INTEGER NOT NULL,
+        text    TEXT NOT NULL
+      );
+      INSERT INTO meta (key, value) VALUES
+        ('schema_version', '${SCHEMA_VERSION}'),
+        ('case_insensitive', '${caseInsensitive ? 1 : 0}'),
+        ('folder_id', '${crypto.randomUUID()}'),
+        ('created_ms', '${Date.now()}');
+      COMMIT;
+    `);
+  }
+
+  #prepare() {
+    const db = this.db;
+    Object.assign(this.stmts, {
+      setMeta: db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'),
+      insert: db.prepare('INSERT INTO versions (path, time_ms, hash, size, kind) VALUES (?, ?, ?, ?, ?)'),
+      latest: db.prepare('SELECT * FROM versions WHERE path = ? ORDER BY id DESC LIMIT 1'),
+      liveAll: db.prepare(`SELECT * FROM versions WHERE id IN (${LATEST_IDS}) AND kind != 'delete'`),
+      liveUnder: db.prepare(
+        `SELECT * FROM versions WHERE path >= ? AND path < ? AND id IN (${LATEST_IDS}) AND kind != 'delete'`,
+      ),
+      anyLiveUnder: db.prepare(
+        `SELECT 1 FROM versions v WHERE v.path >= ? AND v.path < ? AND v.kind != 'delete'
+           AND v.id = (SELECT MAX(id) FROM versions WHERE path = v.path) LIMIT 1`,
+      ),
+      counts: db.prepare(`SELECT COUNT(*) AS versions, MIN(time_ms) AS oldest, MAX(time_ms) AS newest FROM versions`),
+      liveCount: db.prepare(`SELECT COUNT(*) AS n FROM versions WHERE id IN (${LATEST_IDS}) AND kind != 'delete'`),
+      labelCount: db.prepare('SELECT COUNT(*) AS n FROM labels'),
+    });
+  }
+
+  getMeta(key) {
+    return this.stmts.getMeta.get(key)?.value ?? null;
+  }
+
+  setMeta(key, value) {
+    this.stmts.setMeta.run(key, String(value));
+  }
+
+  /** Add a row to the history. `hash` is null for deletes. Returns the new version's id. */
+  insertVersion({ path, time_ms = Date.now(), hash = null, size = 0, kind }) {
+    const { lastInsertRowid } = this.stmts.insert.run(path, time_ms, hash, size, kind);
+    return Number(lastInsertRowid);
+  }
+
+  /** The newest version row of one path, or undefined. */
+  latest(path) {
+    return this.stmts.latest.get(path);
+  }
+
+  /** Newest row of every file that currently exists (not deleted). */
+  liveFiles() {
+    return this.stmts.liveAll.all();
+  }
+
+  /** Same, but only inside the folder `rel` (no trailing slash). */
+  liveFilesUnder(rel) {
+    const prefix = rel + '/';
+    return this.stmts.liveUnder.all(prefix, rangeEnd(prefix));
+  }
+
+  hasLiveFilesUnder(rel) {
+    const prefix = rel + '/';
+    return this.stmts.anyLiveUnder.get(prefix, rangeEnd(prefix)) !== undefined;
+  }
+
+  stats() {
+    const { versions, oldest, newest } = this.stmts.counts.get();
+    return {
+      versions,
+      oldestMs: oldest,
+      newestMs: newest,
+      files: this.stmts.liveCount.get().n,
+      labels: this.stmts.labelCount.get().n,
+    };
+  }
+
+  close() {
+    this.db.close();
+  }
+}
