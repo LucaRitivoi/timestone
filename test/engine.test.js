@@ -523,6 +523,66 @@ test('catch-up uses the file\'s modified time, but only if it is after its last 
   }
 });
 
+test('catch-up never dates a change earlier than the moment timestone last stopped (copied files keep old modified times)', async () => {
+  const { dir, cleanup } = tempFolder();
+  const clock = makeClock();
+  const setMtime = (rel, ms) => fs.utimesSync(path.join(dir, rel), new Date(ms), new Date(ms));
+  try {
+    write(dir, 'existing.txt', 'v1');
+    let ts = open(dir, { now: clock.now });
+    await ts.start(); // really watching: timestone remembers when it was last alive
+    clock.advance(600_000);
+    await ts.close();
+    const stoppedMs = clock.t;
+    clock.advance(3_600_000); // off for an hour
+    const startedMs = clock.t;
+
+    // Files copied in while timestone was off keep the modified time they had at the source.
+    write(dir, 'copied-new.docx', 'a document from last year');
+    setMtime('copied-new.docx', new Date(2025, 2, 1).getTime());
+    write(dir, 'copied-over.txt', 'another');
+    setMtime('copied-over.txt', stoppedMs - 86_400_000);
+    // ...but a genuine edit made while it was off keeps its real modified time.
+    write(dir, 'existing.txt', 'v2');
+    setMtime('existing.txt', stoppedMs + 1_800_000);
+
+    ts = open(dir, { now: clock.now });
+    try {
+      await ts.start();
+      const last = (rel) => history(ts, rel).at(-1);
+      for (const rel of ['copied-new.docx', 'copied-over.txt']) {
+        assert.equal(last(rel).kind, 'add');
+        assert.ok(last(rel).time_ms >= stoppedMs, `${rel} was dated before timestone stopped`);
+        assert.equal(last(rel).time_ms, startedMs); // not trusted: dated when we noticed it
+      }
+      assert.equal(last('existing.txt').kind, 'modify');
+      assert.equal(last('existing.txt').time_ms, stoppedMs + 1_800_000);
+    } finally {
+      await ts.close().catch(() => {});
+    }
+  } finally {
+    cleanup();
+  }
+});
+
+test('a crash still leaves a recent "last alive" time, so catch-up dates stay sensible', async () => {
+  const { dir, cleanup } = tempFolder();
+  const clock = makeClock();
+  try {
+    write(dir, 'a.txt', 'a');
+    const ts = open(dir, { now: clock.now, heartbeatMs: 20 });
+    try {
+      await ts.start();
+      clock.advance(120_000);
+      await waitFor(() => Number(ts.db.getMeta('last_alive_ms')) === clock.t, 3000, 'the heartbeat to be written');
+    } finally {
+      await ts.close().catch(() => {});
+    }
+  } finally {
+    cleanup();
+  }
+});
+
 test('the very first baseline uses "now", not the files\' old modified times', async () => {
   const { dir, cleanup } = tempFolder();
   const clock = makeClock();

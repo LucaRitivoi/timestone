@@ -8,7 +8,8 @@ import { Timestone } from '../src/engine.js';
 /** A fresh empty folder under the system temp folder. Removed by cleanup(). */
 export function tempFolder(name = 'ts-test') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `${name}-`));
-  return { dir, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+  // on Windows a just-closed watcher can hold the folder for a moment, so try again a few times
+  return { dir, cleanup: () => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) };
 }
 
 export const write = (root, rel, content) => {

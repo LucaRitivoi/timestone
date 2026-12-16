@@ -23,7 +23,10 @@ const STATIC_TYPES = {
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml',
+  '.ttf': 'font/ttf',
 };
+// The only names the page may ask for: top-level html/css/svg/js, js/<name>.js and fonts/<name>.ttf.
+const STATIC_NAME = /^(?:(?:js\/[a-z0-9][a-z0-9._-]*\.js)|(?:fonts\/[a-z0-9][a-z0-9._-]*\.ttf)|(?:[a-z0-9][a-z0-9._-]*\.(?:html|js|css|svg)))$/i;
 const IMAGE_TYPES = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -99,17 +102,18 @@ class Hud {
   /** Check the database a couple of times a second: changes may come from another timestone process. */
   startPolling() {
     this.timer = setInterval(() => {
-      if (this.clients.size === 0) return;
       try {
+        // Keep up even when no page is open: a page that connects later has already loaded everything up to
+        // now from /api/info, so it must only hear about what happens after that (the "hello" event covers the gap).
         const rows = this.ts.db.versionsSince(this.lastId);
         if (rows.length > 0) {
           this.lastId = rows.at(-1).id;
-          this.#broadcast('versions', rows.map(publicVersion));
+          if (this.clients.size > 0) this.#broadcast('versions', rows.map(publicVersion));
         }
         const sig = this.#labelSig();
         if (sig !== this.lastLabelSig) {
           this.lastLabelSig = sig;
-          this.#broadcast('labels', this.ts.db.labels());
+          if (this.clients.size > 0) this.#broadcast('labels', this.ts.db.labels());
         }
       } catch {
         // the database may be briefly busy; try again next time
@@ -171,8 +175,8 @@ class Hud {
 
   async #static(res, route) {
     const name = route === '/' ? 'index.html' : route.slice(1);
-    // only plain file names (and js/…) inside the hud folder
-    if (!/^(js\/)?[a-z0-9][a-z0-9._-]*\.(html|js|css|svg)$/i.test(name)) return sendText(res, 404, 'Not found');
+    // only plain file names (and js/…, fonts/…) inside the hud folder
+    if (!STATIC_NAME.test(name)) return sendText(res, 404, 'Not found');
     const file = path.join(HUD_DIR, ...name.split('/'));
     let body;
     try {
@@ -187,7 +191,7 @@ class Hud {
     };
     if (name === 'index.html') {
       headers['Content-Security-Policy'] =
-        "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+        "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; font-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
       headers['X-Frame-Options'] = 'DENY';
       headers['Referrer-Policy'] = 'no-referrer';
     }

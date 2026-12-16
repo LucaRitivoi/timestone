@@ -1,43 +1,51 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="crt">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>timestone</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <script src="/js/crt-boot.js"></script>
   <link rel="stylesheet" href="/hud.css">
 </head>
 <body>
   <div class="bg" aria-hidden="true"></div>
+  <div class="crt-fx" aria-hidden="true"></div>
 
   <header class="top">
     <div class="brand">
-      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
-        <defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8dffcc"/><stop offset="1" stop-color="#00c98a"/></linearGradient></defs>
-        <polygon points="16,2 28,9 28,23 16,30 4,23 4,9" fill="rgba(0,40,26,0.8)" stroke="url(#lg)" stroke-width="2"/>
-        <path d="M16 9v7l5 3" fill="none" stroke="url(#lg)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+      <svg class="logo" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
+        <path fill="currentColor" d="M1 1h14v2H1zM1 13h14v2H1zM1 3h2v10H1zM13 3h2v10h-2zM7 4h2v5h-2zM7 7h5v2H7zM5 5h1v1H5zM10 5h1v1h-1zM5 10h1v1H5zM10 10h1v1h-1z"/>
       </svg>
       <span class="wordmark">timestone</span>
     </div>
     <div class="folder"><span class="dim">folder</span> <b id="folder-name">&hellip;</b></div>
     <div class="chips">
       <span id="chip-watch" class="chip">&hellip;</span>
-      <span id="chip-count" class="chip dim"></span>
+      <span id="chip-count" class="chip dim">files <b id="n-files">000</b> &middot; versions <b id="n-versions">0000</b></span>
       <span id="chip-disk" class="chip dim"></span>
+      <span id="status-line" class="status-line" role="status">READY.</span>
+      <button id="btn-crt" class="btn crt-btn" type="button" aria-pressed="true" title="Scanlines, glow and a slow flicker. Turn them off if you prefer plain text.">CRT FX: ON</button>
     </div>
   </header>
 
   <div id="banner" class="banner" role="status"></div>
 
-  <section class="timeline-panel" aria-label="Timeline">
+  <section class="timeline-panel" aria-label="Timeline" data-title="Time index">
     <div class="readout">
       <div class="readout-main">
         <div id="readout-time" class="big-time">&hellip;</div>
-        <div class="readout-sub"><span id="live-tag" class="live-tag">LIVE</span><span id="readout-rel" class="dim"></span></div>
+        <div class="readout-sub">
+          <span id="live-tag" class="live-tag">LIVE</span>
+          <span id="readout-rel" class="dim"></span>
+          <div id="legend" class="legend" hidden title="How this file's events are drawn on the timeline">
+            <span class="lg changed">changed</span><span class="lg deleted">deleted</span><span class="lg created">created</span><span class="lg restored">restored</span>
+          </div>
+        </div>
       </div>
       <div class="controls">
-        <button id="btn-prev" class="icon-btn" type="button" title="Previous version (&larr;)">&#9664;</button>
-        <button id="btn-next" class="icon-btn" type="button" title="Next version (&rarr;)">&#9654;</button>
+        <button id="btn-prev" class="icon-btn" type="button" title="Previous version (&larr;)">&lt;</button>
+        <button id="btn-next" class="icon-btn" type="button" title="Next version (&rarr;)">&gt;</button>
         <button id="btn-now" class="btn now" type="button" title="Jump to the present (End)">Now</button>
         <span class="sep"></span>
         <button id="btn-zoom-out" class="icon-btn" type="button" title="Zoom out (-)">&minus;</button>
@@ -45,7 +53,7 @@
         <button id="btn-fit" class="icon-btn wide" type="button" title="Show all history">Fit</button>
       </div>
     </div>
-    <div id="track" class="track" title="Scroll to zoom. Drag to pan. Click to jump. Drag the glowing handle to scrub.">
+    <div id="track" class="track" title="Scroll to zoom. Drag to pan. Click to jump. Drag the bracket to scrub.">
       <canvas id="timeline"></canvas>
       <div id="scrubber" class="scrubber"><div class="halo"></div><div class="line"></div><div class="grip"></div></div>
       <div id="hover-tip" class="hover-tip"></div>
@@ -63,13 +71,20 @@
     </section>
 
     <section class="panel preview-panel" aria-label="Preview">
+      <div class="panel-head"><span class="panel-title">File view</span></div>
       <div id="preview-head" class="preview-head"></div>
-      <div id="preview-body" class="preview-body"></div>
-      <div id="history" class="history hidden"></div>
+      <div class="preview-main">
+        <div class="preview-split">
+          <div id="preview-body" class="preview-body"></div>
+          <div id="history" class="history hidden"></div>
+        </div>
+      </div>
     </section>
   </main>
 
-  <footer class="actions">
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <footer class="actions" data-title="Commands">
     <button id="btn-restore-file" class="btn primary" type="button" disabled>Restore this file to this moment</button>
     <button id="btn-restore-folder" class="btn danger-outline" type="button" disabled>Restore whole folder to this moment</button>
     <button id="btn-label" class="btn" type="button">Add a label here</button>
@@ -78,7 +93,6 @@
     <span class="keys dim">&larr; &rarr; step &middot; shift: this file &middot; End: now &middot; scroll: zoom</span>
   </footer>
 
-  <div id="toasts" class="toasts" aria-live="polite"></div>
   <div id="modal-root"></div>
   <script type="module" src="/js/main.js"></script>
 </body>

@@ -57,8 +57,19 @@ test('config.json is created with defaults, and edits are respected', () => {
     const file = path.join(dir, 'config.json');
     assert.deepEqual(loadConfig(file), { ...DEFAULT_CONFIG, ignore: [...DEFAULT_CONFIG.ignore] });
     assert.ok(fs.existsSync(file));
+    // settings the owner leaves out fall back to the defaults (including the retention rules)
     fs.writeFileSync(file, JSON.stringify({ ignore: ['*.psd'], maxFileSizeMB: 5 }));
-    assert.deepEqual(loadConfig(file), { ignore: ['*.psd'], maxFileSizeMB: 5 });
+    assert.deepEqual(loadConfig(file), { ignore: ['*.psd'], maxFileSizeMB: 5, retention: DEFAULT_CONFIG.retention, autoPrune: true });
+    // retention can be changed one number at a time; autoPrune can be turned off
+    fs.writeFileSync(file, JSON.stringify({ retention: { keepAllHours: 48 }, autoPrune: false }));
+    const edited = loadConfig(file);
+    assert.deepEqual(edited.retention, { keepAllHours: 48, hourlyDays: 7, dailyDays: 90 });
+    assert.equal(edited.autoPrune, false);
+    // nonsense is refused with a clear message
+    fs.writeFileSync(file, JSON.stringify({ retention: { hourlyDays: 'a week' } }));
+    assert.throws(() => loadConfig(file), { code: 'ECONFIG' });
+    fs.writeFileSync(file, JSON.stringify({ autoPrune: 'yes' }));
+    assert.throws(() => loadConfig(file), { code: 'ECONFIG' });
   } finally {
     cleanup();
   }

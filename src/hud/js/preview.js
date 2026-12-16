@@ -2,6 +2,7 @@
 // for "differences from now" (text and Word), an old-vs-now slider for images, and the file's history.
 import { get } from './api.js';
 import { el, fmtBytes, fmtFull, fmtAgo, bus } from './util.js';
+import { describeEvents, fmtDelta, activeIndex, nextEvent } from './events.js';
 
 const MAX_RENDERED_LINES = 4000;
 const CONTEXT = 3; // unchanged lines kept around each change in a diff
@@ -15,6 +16,7 @@ export class Preview {
     this.imageMode = 'slider'; // 'slider' | 'side'
     this.shown = null;
     this.historyData = new Map(); // path -> versions
+    this.emitted = null; // the versions list the timeline was last given markers for
     this.showEmpty('Select a file to see how it looked at this moment.');
   }
 
@@ -27,6 +29,13 @@ export class Preview {
     this.historyData.delete(path);
   }
 
+  /** Which version of `path` is in force at moment `t` (null = now), from the history we already have. */
+  activeIdAt(path, t) {
+    const versions = this.historyData.get(path);
+    if (!versions) return 'unknown';
+    return versions[activeIndex(versions, t)]?.id ?? 'none';
+  }
+
   showEmpty(message) {
     this.token++;
     this.shown = null;
@@ -34,6 +43,10 @@ export class Preview {
     this.body.replaceChildren(el('div', 'placeholder', message));
     this.historyEl.replaceChildren();
     this.historyEl.classList.add('hidden');
+    if (this.emitted !== null) {
+      this.emitted = null;
+      bus.emit('file-events', null); // nothing selected: the timeline clears its markers
+    }
   }
 
   /**
@@ -43,6 +56,10 @@ export class Preview {
    */
   async show(path, t, entry) {
     const token = ++this.token;
+    if (this.emitted !== null && this.emittedPath !== path) {
+      this.emitted = null;
+      bus.emit('file-events', null); // another file: drop the old file's markers until its history arrives
+    }
     this.path = path;
     this.t = t;
     this.entry = entry;
@@ -50,7 +67,7 @@ export class Preview {
       this.shown = null;
       this.#header(path, null, 'This file is not there at this moment.');
       this.body.replaceChildren(el('div', 'placeholder', 'Nothing to show for this file at this moment.'));
-      this.#history(path, null, token);
+      this.#history(path, token);
       return;
     }
 
@@ -66,8 +83,8 @@ export class Preview {
     if (token !== this.token) return; // the scrubber moved on
     this.shown = data;
     this.#header(path, entry, isNewer ? 'Did not exist yet at this moment. Showing its first saved version.' : null);
+    this.#history(path, token); // in parallel with drawing the body: it fills in the "next event" line
     await this.#renderBody(data, entry, token);
-    this.#history(path, entry, token);
   }
 
   async #preview(id) {
@@ -90,9 +107,34 @@ export class Preview {
       const status = { changed: 'Changed since', deleted: 'Deleted since', added: 'Added after', same: 'Same as now' }[entry.status];
       meta.append(el('span', `badge big ${entry.status}`, status));
     }
-    const kids = [title, meta];
+    // "Next event: …" is filled in as soon as the file's history has arrived
+    this.nextLine = el('div', 'file-next dim', 'Looking up this file\u2019s history…');
+    const kids = [title, meta, this.nextLine];
     if (note) kids.push(el('div', 'file-note', note));
     this.head.replaceChildren(...kids);
+  }
+
+  /** The line under the file name: what happens to this file next, counted from the scrubber's moment. */
+  #fillNextLine(versions, events) {
+    const line = this.nextLine;
+    if (!line || !line.isConnected) return;
+    const next = nextEvent(versions, events, this.t);
+    line.className = 'file-next';
+    if (!next) {
+      const gone = versions.at(-1)?.kind === 'delete';
+      line.replaceChildren(el('span', 'ev same', 'No later changes'), el('span', 'dim', gone ? ': the file stays deleted' : ': this is the current version'));
+      return;
+    }
+    const go = el('button', 'next-go');
+    go.type = 'button';
+    go.title = 'Jump the timeline to that moment';
+    go.append(
+      el('span', `ev ${next.css}`, next.v.kind === 'modify' ? 'CHANGED again' : next.name),
+      el('span', '', ` on ${fmtFull(next.v.time_ms)}`),
+      el('span', 'dim', ` (${fmtAgo(next.v.time_ms)})`),
+    );
+    go.addEventListener('click', () => bus.emit('jump', next.v.time_ms));
+    line.replaceChildren(el('span', 'dim', 'Next event: '), go);
   }
 
   // ---------------------------------------------------------------- body
@@ -279,7 +321,7 @@ export class Preview {
 
   // ---------------------------------------------------------------- history list
 
-  async #history(path, entry, token) {
+  async #history(path, token) {
     let versions = this.historyData.get(path);
     if (!versions) {
       try {
@@ -290,24 +332,38 @@ export class Preview {
       this.historyData.set(path, versions);
     }
     if (token !== this.token) return;
+    const events = describeEvents(versions);
+    const here = activeIndex(versions, this.t); // the event in force at the scrubber's moment
+    this.#fillNextLine(versions, events);
+
     this.historyEl.classList.remove('hidden');
-    const title = el('div', 'history-title', `History of this file · ${versions.length} version${versions.length === 1 ? '' : 's'}`);
+    const title = el('div', 'history-title', `File history · ${versions.length} event${versions.length === 1 ? '' : 's'}`);
     const list = el('div', 'history-list');
-    const activeId = entry?.id;
-    for (const v of [...versions].reverse()) {
-      const row = el('button', `hv${v.id === activeId ? ' active' : ''}${v.kind === 'delete' ? ' deleted' : ''}`);
+    for (let i = events.length - 1; i >= 0; i--) {
+      const ev = events[i];
+      const row = el('button', `hv ${ev.css}${i === here ? ' active' : ''}`);
       row.type = 'button';
-      row.append(
-        el('span', 'hv-time', fmtFull(v.time_ms)),
-        el('span', 'hv-ago', fmtAgo(v.time_ms)),
-        el('span', `hv-kind ${v.kind}`, v.kind === 'delete' ? 'deleted' : v.kind),
-        el('span', 'hv-size', v.kind === 'delete' ? '' : fmtBytes(v.size)),
-      );
-      row.title = 'Jump the timeline to this version';
-      row.addEventListener('click', () => bus.emit('jump', v.time_ms));
+      const top = el('span', 'hv-top');
+      top.append(el('span', `hv-kind ${ev.css}`, ev.name));
+      if (ev.delta !== null) top.append(el('span', 'hv-delta', fmtDelta(ev.delta)));
+      if (i === here) top.append(el('span', 'hv-here', 'YOU ARE HERE'));
+      const when = el('span', 'hv-when');
+      when.append(el('span', 'hv-time', fmtFull(ev.v.time_ms)), el('span', 'hv-ago', fmtAgo(ev.v.time_ms)));
+      row.append(top, when);
+      row.title = `${ev.hint} Click to jump the timeline to this exact moment.`;
+      if (i === here) row.setAttribute('aria-current', 'true');
+      row.addEventListener('click', () => bus.emit('jump', ev.v.time_ms));
       list.append(row);
     }
     this.historyEl.replaceChildren(title, list);
-    list.querySelector('.active')?.scrollIntoView({ block: 'nearest' });
+    // keep the marked row in view inside the list (scrolling only the list, never the whole page)
+    const mark = list.querySelector('.active');
+    if (mark) list.scrollTop = Math.max(0, mark.offsetTop - (list.clientHeight - mark.offsetHeight) / 2);
+
+    if (this.emitted !== versions) {
+      this.emitted = versions;
+      this.emittedPath = path;
+      bus.emit('file-events', { path, versions }); // the timeline draws this file's events
+    }
   }
 }

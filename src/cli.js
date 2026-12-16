@@ -1,10 +1,11 @@
-// The command line: parses what the user typed and runs `watch` / `status`.
-// (open, restore, prune and startup arrive in later milestones.)
+// The command line: parses what the user typed and runs watch, open, status, restore, prune and startup.
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { Timestone } from './engine.js';
+import { Timestone, assertSafeFolder } from './engine.js';
 import { restoreFile } from './restore.js';
+import { prune } from './prune.js';
+import { enableStartup, disableStartup, startupStatus } from './startup.js';
 import { startServer } from './server.js';
 import { openBrowser } from './open-browser.js';
 import { parseTime } from './timeparse.js';
@@ -23,20 +24,20 @@ Usage:
   timestone restore <file> --to <time>
                                  Put one file back the way it was. Times: "2h ago", "yesterday 3pm",
                                  "15:30", "2026-12-16 09:30". The current version is saved first.
-
-Coming in later versions: prune, startup.
+  timestone prune [folder]       Thin out old versions now: everything from the last 24 hours is kept, then one
+                                 per hour for a week, one per day for 90 days, then one per week. Newest versions,
+                                 baselines, restores and labelled moments are never removed.
+  timestone startup [on|off] [folder]
+                                 Start watching a folder automatically when Windows starts (no window).
+                                 With no on/off it shows whether that is set up.
 
 Options:
   --port <n>       Port for the timeline page (default 4949)
   --no-open        Don't open the browser, just print the address
+  --dry-run        With prune: show what would be removed, change nothing
   -h, --help       Show this help
   -v, --version    Show the version
 `;
-
-const LATER = {
-  prune: 'pruning old versions (milestone 4)',
-  startup: 'starting automatically with Windows (milestone 4)',
-};
 
 /**
  * @param {string[]} argv arguments after "node timestone.js"
@@ -58,7 +59,8 @@ export async function main(argv, io = {}) {
         version: { type: 'boolean', short: 'v' },
         port: { type: 'string' }, // for the HUD (milestone 3)
         'no-open': { type: 'boolean' }, // for the HUD (milestone 3)
-        to: { type: 'string' }, // for restore (milestone 2)
+        to: { type: 'string' }, // for restore
+        'dry-run': { type: 'boolean' }, // for prune
       },
     });
   } catch (e) {
@@ -78,10 +80,8 @@ export async function main(argv, io = {}) {
     if (command === 'open') return await openHud(positionals[1] ? folder : (findWatchedRoot(cwd) ?? cwd), out, values);
     if (command === 'status') return await status(positionals[1] ? folder : (findWatchedRoot(cwd) ?? cwd), out);
     if (command === 'restore') return await restore(positionals[1], values.to, cwd, out);
-    if (LATER[command]) {
-      err(`timestone: "${command}" isn't built yet; it will do ${LATER[command]}.`);
-      return 1;
-    }
+    if (command === 'prune') return await pruneCommand(positionals[1] ? folder : (findWatchedRoot(cwd) ?? cwd), out, values);
+    if (command === 'startup') return await startup(positionals[1], positionals[2], cwd, out);
     err(`timestone: unknown command "${command}".\nRun "timestone --help" to see what's available.`);
     return 2;
   } catch (e) {
@@ -209,6 +209,53 @@ async function restore(file, to, cwd, out) {
   }
 }
 
+async function pruneCommand(folder, out, values) {
+  if (!Timestone.exists(folder)) {
+    out(`${folder} isn't being watched yet. Run "timestone watch" there first.`);
+    return 1;
+  }
+  const ts = Timestone.open(folder);
+  try {
+    const r = await prune(ts, { dryRun: Boolean(values['dry-run']) });
+    const n = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+    if (r.dryRun) {
+      out(`Dry run: would remove ${n(r.removedVersions, 'old version')} of ${r.totalVersions} and free about ${formatBytes(r.freedBytes)}. Nothing was changed.`);
+    } else if (r.removedVersions === 0 && r.removedObjects === 0) {
+      out(`Nothing to prune: all ${n(r.totalVersions, 'version')} are within the retention rules.`);
+    } else {
+      out(`Pruned ${n(r.removedVersions, 'old version')} (${r.keptVersions} kept) and freed ${formatBytes(r.freedBytes)}.`);
+    }
+    out('The newest version of every file, baselines, restores and labelled moments are always kept. Your own files were not touched.');
+    return 0;
+  } finally {
+    await ts.close();
+  }
+}
+
+async function startup(action, folderArg, cwd, out) {
+  if (action !== undefined && action !== 'on' && action !== 'off') {
+    throw new TimestoneError('Usage: timestone startup [on|off] [folder]', 'EUSAGE');
+  }
+  const folder = path.resolve(cwd, folderArg ?? findWatchedRoot(cwd) ?? '.');
+  if (action === 'on') {
+    if (!fs.existsSync(folder) || !fs.statSync(folder).isDirectory()) throw new TimestoneError(`Folder not found: ${folder}`, 'ENOFOLDER');
+    assertSafeFolder(folder);
+    const r = enableStartup(folder);
+    out(`timestone will now watch ${r.folder} automatically when Windows starts (no window; see .timestone\\timestone.log).`);
+    out('Turn it off again with: timestone startup off');
+    if (r.temporaryInstall) {
+      out('Heads up: this copy of timestone lives in a temporary (npx) folder that may be cleaned up. For startup that keeps working, install it first: npm install -g timestone, then run "timestone startup on" again.');
+    }
+  } else if (action === 'off') {
+    const r = disableStartup(folder);
+    out(r.was ? `timestone will no longer start automatically for ${r.folder}.` : `Startup wasn't on for ${r.folder}. Nothing to do.`);
+  } else {
+    const s = startupStatus(folder);
+    out(s.on ? `Startup is ON for ${s.folder}: timestone starts watching it when Windows starts.` : `Startup is off for ${s.folder}. Turn it on with: timestone startup on`);
+  }
+  return 0;
+}
+
 /** 2026-12-16T09:28:11.532 in local time (precise enough to name the moment just before a restore). */
 function isoLocal(ms) {
   const d = new Date(ms);
@@ -231,7 +278,8 @@ async function status(folder, out) {
     out(`Disk used:   ${formatBytes(s.diskBytes)} in .timestone`);
     out(s.oldestMs ? `Oldest:      ${formatDateTime(s.oldestMs)} (${formatAgo(s.oldestMs)})` : 'Oldest:      none yet');
     if (s.newestMs) out(`Newest:      ${formatDateTime(s.newestMs)} (${formatAgo(s.newestMs)})`);
-    if (s.diskBytes > 2 * 1024 ** 3) out('Warning:     .timestone is over 2 GB. Old versions can be pruned (coming in milestone 4).');
+    out(s.lastPruneMs ? `Last pruned: ${formatDateTime(s.lastPruneMs)} (${formatAgo(s.lastPruneMs)})` : 'Last pruned: never (old versions are thinned out about once a day while timestone is watching)');
+    if (s.diskBytes > 2 * 1024 ** 3) out('Warning:     .timestone is over 2 GB. Run "timestone prune" to thin out old versions.');
     return 0;
   } finally {
     await ts.close();

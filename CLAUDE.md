@@ -38,4 +38,4 @@ The full spec is in `docs/SPEC.md`. Read it before starting any milestone.
 
 ## Commands
 - `npm test`: run all tests
-- `node bin/timestone.js <command>`: run the CLI from source
+- `node bin/timestone.js <command>`: run the CLI from source (`watch`, `open`, `status`, `restore`, `prune [--dry-run]`, `startup on|off`)

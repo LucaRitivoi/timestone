@@ -80,7 +80,8 @@ my-essays/
 
 ## Retention (keeps disk use sane)
 - Keep **every** version for 24 hours.
-- Then keep **one per hour** for 7 days, then **one per day** for 90 days, then **one per week**.
+- Then keep **one per hour** until a version is 7 days old, **one per day** until it is 90 days old, then **one per week**.
+- Numbers live in `config.json` (`retention`). While watching, timestone applies them about once a day (`autoPrune`, on by default); `timestone prune [--dry-run]` does it on demand.
 - Never prune: the newest version of each file, baselines, versions next to a restore, or labelled moments.
 - Delete objects no version points to anymore.
 - `status` shows the disk used. Warn in the HUD if `.timestone` grows past 2 GB.

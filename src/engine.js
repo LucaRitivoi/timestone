@@ -10,6 +10,7 @@ import { VersionDB } from './db.js';
 import { ObjectStore, sha256 } from './store.js';
 import { loadConfig } from './config.js';
 import { compileIgnore } from './ignore.js';
+import { prune } from './prune.js';
 import { toRel, toAbs, samePath, isInside } from './paths.js';
 import { TimestoneError, sleep, dirSize, pidAlive } from './util.js';
 
@@ -17,13 +18,14 @@ const DEFAULTS = {
   debounceMs: 1500, // a file must be quiet this long before we save it
   lockRetryTotalMs: 30_000, // keep retrying a locked file for this long
   lockRetryBaseMs: 250, // first wait between retries (doubles up to 4 s)
+  heartbeatMs: 5000, // a running timestone writes "I am alive" this often (dates catch-up changes after a crash)
 };
 
 const isGone = (err) => err.code === 'ENOENT' || err.code === 'ENOTDIR';
 const isLocked = (err) => ['EBUSY', 'EPERM', 'EACCES', 'ETXTBSY'].includes(err.code);
 
 /** Refuse folders where watching everything would be a mistake (a drive root, the home folder...). */
-function assertSafeFolder(root) {
+export function assertSafeFolder(root) {
   const home = os.homedir();
   if (samePath(root, path.parse(root).root)) {
     throw new TimestoneError(`Refusing to watch a whole drive (${root}). Go into a project folder first.`, 'EUNSAFE');
@@ -81,6 +83,10 @@ export class Timestone extends EventEmitter {
     this.pending = new Map(); // key -> { rel, timer }: files waiting for their quiet period
     this.chains = new Map(); // key -> promise: one save at a time per file
     this.stopping = false;
+    this.heartbeat = null;
+    this.pruneTimer = null;
+    this.pruning = null; // the automatic prune that is running right now, if any
+    this.catchUpFloor = 0; // while scanning: changes found are never dated before this
     this.lockFile = path.join(this.dir, 'running.json');
     this.logFile = path.join(this.dir, 'timestone.log');
     this.exitHandler = () => this.#releaseLock();
@@ -105,6 +111,11 @@ export class Timestone extends EventEmitter {
     } catch {
       // logging must never break saving
     }
+  }
+
+  /** Write a line to timestone.log (and tell listeners). For other modules, such as prune. */
+  note(level, message) {
+    this.#log(level, message);
   }
 
   // ---------------------------------------------------------------- saving files
@@ -146,7 +157,7 @@ export class Timestone extends EventEmitter {
     if (this.#unchanged(rel, hash)) return [];
 
     // Contents first, then the index row, so the index never points at something missing.
-    if (!this.store.has(hash)) await this.store.put(buf, hash);
+    await this.store.put(buf, hash); // (also refreshes an existing object's timestamp: see ObjectStore.touch)
 
     // Re-check right before writing (no await between check and insert): a scan and a watcher
     // event might have been saving the same file at the same time.
@@ -165,12 +176,24 @@ export class Timestone extends EventEmitter {
 
   /**
    * When did a change that we only noticed now really happen? The file's modified time, but only
-   * if that is after the file's last recorded version and not in the future; otherwise "now".
+   * if that is after both the file's last recorded version and the moment timestone last stopped
+   * (a file copied in while we were off keeps its old modified time on Windows), and not in the
+   * future; otherwise "now", which is when we noticed.
    */
   #catchUpTime(mtimeMs, latest) {
     const now = this.now();
     const mtime = Math.floor(mtimeMs);
-    return mtime <= now && (!latest || mtime > latest.time_ms) ? mtime : now;
+    const floor = Math.max(this.catchUpFloor, latest?.time_ms ?? 0);
+    return mtime <= now && mtime > floor ? mtime : now;
+  }
+
+  /** The last moment we know timestone was running or recorded something: nothing found later can be older. */
+  #lastStopped() {
+    return Math.max(Number(this.db.getMeta('last_alive_ms')) || 0, this.db.stats().newestMs ?? 0);
+  }
+
+  #markAlive() {
+    this.db.setMeta('last_alive_ms', this.now());
   }
 
   /**
@@ -309,14 +332,19 @@ export class Timestone extends EventEmitter {
     };
 
     const seen = new Set();
-    for (const rel of await this.walk('')) {
-      seen.add(this.#key(rel));
-      result.files++;
-      tally(await this.snapshotPath(rel, { baseline: first, catchUp: !first }));
-    }
-    // Files we knew about that are no longer there (or can no longer be seen).
-    for (const row of this.db.liveFiles()) {
-      if (!seen.has(this.#key(row.path))) tally(await this.snapshotPath(row.path));
+    this.catchUpFloor = this.stoppedMs ?? this.#lastStopped();
+    try {
+      for (const rel of await this.walk('')) {
+        seen.add(this.#key(rel));
+        result.files++;
+        tally(await this.snapshotPath(rel, { baseline: first, catchUp: !first }));
+      }
+      // Files we knew about that are no longer there (or can no longer be seen).
+      for (const row of this.db.liveFiles()) {
+        if (!seen.has(this.#key(row.path))) tally(await this.snapshotPath(row.path));
+      }
+    } finally {
+      this.catchUpFloor = 0;
     }
 
     if (first) this.db.setMeta('baseline_ms', this.now());
@@ -337,7 +365,45 @@ export class Timestone extends EventEmitter {
       throw err;
     }
     process.on('exit', this.exitHandler);
-    return this.scan();
+    // Remember when we were last running BEFORE saying "I'm running now": the scan needs the old value.
+    this.stoppedMs = this.#lastStopped();
+    this.#markAlive();
+    this.heartbeat = setInterval(() => {
+      try {
+        this.#markAlive();
+      } catch {
+        // the database may be briefly busy; the next beat will do
+      }
+    }, this.opts.heartbeatMs);
+    this.heartbeat.unref();
+    try {
+      return await this.scan();
+    } finally {
+      this.stoppedMs = null;
+      this.#scheduleAutoPrune();
+    }
+  }
+
+  /**
+   * Apply the retention rules about once a day while watching (turn off with "autoPrune": false in config.json).
+   * The first time we see a folder we only start the clock, so nothing is ever thinned out on day one.
+   */
+  #scheduleAutoPrune() {
+    if (!(this.opts.autoPrune ?? this.config.autoPrune) || this.pruneTimer) return;
+    const check = () => {
+      if (this.stopping || this.pruning) return;
+      const last = Number(this.db.getMeta('last_prune_ms'));
+      if (!last) return this.db.setMeta('last_prune_ms', this.now());
+      if (this.now() - last < 24 * 3600e3) return;
+      this.pruning = prune(this)
+        .catch((err) => this.#log('error', `automatic prune failed: ${err.message}`))
+        .finally(() => {
+          this.pruning = null;
+        });
+    };
+    check();
+    this.pruneTimer = setInterval(check, 3600e3);
+    this.pruneTimer.unref();
   }
 
   #onEvent(filename) {
@@ -388,6 +454,9 @@ export class Timestone extends EventEmitter {
   /** Stop watching. Anything still waiting for its quiet period is saved right now, not lost. */
   async close() {
     this.stopping = true;
+    const wasWatching = this.watcher !== null;
+    clearInterval(this.heartbeat);
+    clearInterval(this.pruneTimer);
     this.watcher?.close();
     this.watcher = null;
     for (const { rel, timer } of this.pending.values()) {
@@ -395,7 +464,8 @@ export class Timestone extends EventEmitter {
       this.#enqueue(rel);
     }
     this.pending.clear();
-    await Promise.allSettled([...this.chains.values()]);
+    await Promise.allSettled([...this.chains.values(), this.pruning]);
+    if (wasWatching) this.#markAlive(); // the last moment we were certainly running
     process.off('exit', this.exitHandler);
     this.#releaseLock();
     this.db.close();
@@ -451,6 +521,7 @@ export class Timestone extends EventEmitter {
       oldestMs: stats.oldestMs,
       newestMs: stats.newestMs,
       diskBytes: dirSize(this.dir),
+      lastPruneMs: Number(this.db.getMeta('last_prune_ms')) || null,
       running: running ? { pid: running.pid, startedMs: running.startedMs } : null,
     };
   }

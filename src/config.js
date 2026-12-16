@@ -19,6 +19,11 @@ export const DEFAULT_CONFIG = Object.freeze({
     'desktop.ini',
   ],
   maxFileSizeMB: 50,
+  // How long versions are kept (see docs/SPEC.md "Retention"): everything for keepAllHours, then
+  // one per hour until they are hourlyDays old, one per day until dailyDays old, then one per week.
+  retention: { keepAllHours: 24, hourlyDays: 7, dailyDays: 90 },
+  // While watching, apply the retention rules about once a day. Turn off to only prune with "timestone prune".
+  autoPrune: true,
 });
 
 /**
@@ -32,7 +37,7 @@ export function loadConfig(file) {
   } catch (err) {
     if (err.code !== 'ENOENT') throw err;
     fs.writeFileSync(file, JSON.stringify(DEFAULT_CONFIG, null, 2) + '\n');
-    return { ...DEFAULT_CONFIG, ignore: [...DEFAULT_CONFIG.ignore] };
+    return { ...DEFAULT_CONFIG, ignore: [...DEFAULT_CONFIG.ignore], retention: { ...DEFAULT_CONFIG.retention } };
   }
 
   let parsed;
@@ -56,5 +61,14 @@ export function loadConfig(file) {
   if (typeof maxFileSizeMB !== 'number' || !(maxFileSizeMB > 0)) {
     throw new TimestoneError(`"maxFileSizeMB" in ${file} must be a number greater than 0.`, 'ECONFIG');
   }
-  return { ignore, maxFileSizeMB };
+
+  const retention = { ...DEFAULT_CONFIG.retention, ...(parsed.retention ?? {}) };
+  for (const key of Object.keys(DEFAULT_CONFIG.retention)) {
+    if (typeof retention[key] !== 'number' || !(retention[key] >= 0)) {
+      throw new TimestoneError(`"retention.${key}" in ${file} must be a number (0 or more).`, 'ECONFIG');
+    }
+  }
+  const autoPrune = parsed.autoPrune ?? DEFAULT_CONFIG.autoPrune;
+  if (typeof autoPrune !== 'boolean') throw new TimestoneError(`"autoPrune" in ${file} must be true or false.`, 'ECONFIG');
+  return { ignore, maxFileSizeMB, retention, autoPrune };
 }

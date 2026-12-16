@@ -1,11 +1,12 @@
 // The HUD's brain: keeps track of "which moment are we looking at, which file is selected", asks the
 // server about it, and updates the timeline, the folder tree and the preview. Also the actions.
-import { $, el, bus, fmtFull, fmtAgo, fmtBytes, lowerBound, upperBound, debounce } from './util.js';
+import { $, el, bus, fmtFull, fmtIso, fmtDayName, fmtAgo, fmtBytes, lowerBound, upperBound, debounce, tickTo } from './util.js';
 import * as api from './api.js';
 import { Timeline } from './timeline.js';
 import { Tree } from './tree.js';
 import { Preview } from './preview.js';
 import { confirmFolderRestore, promptLabel, toast, modalIsOpen } from './dialogs.js';
+import { initCrt } from './crt.js';
 
 const S = {
   info: null,
@@ -23,7 +24,10 @@ const ui = {
   liveTag: $('#live-tag'),
   folderName: $('#folder-name'),
   chipWatch: $('#chip-watch'),
-  chipCount: $('#chip-count'),
+  nFiles: $('#n-files'),
+  nVersions: $('#n-versions'),
+  status: $('#status-line'),
+  legend: $('#legend'),
   chipDisk: $('#chip-disk'),
   treeCount: $('#tree-count'),
   btnRestoreFile: $('#btn-restore-file'),
@@ -65,7 +69,10 @@ async function start() {
       hello: (h) => onHello(h),
       versions: (rows) => onVersions(rows),
       labels: (labels) => timeline.setLabels(labels),
-      open: () => ui.banner.classList.remove('show'),
+      open: () => {
+        ui.banner.classList.remove('show');
+        setStatus();
+      },
       error: () => showBanner('Lost contact with timestone. Trying to reconnect…'),
     });
     setInterval(tick, 1000);
@@ -78,6 +85,12 @@ async function start() {
 function showBanner(text) {
   ui.banner.textContent = text;
   ui.banner.classList.add('show');
+  ui.status.textContent = 'LINK DOWN.';
+}
+
+/** The terminal-style status word in the header: READY. when idle, something short while working. */
+function setStatus(text = 'READY.') {
+  ui.status.textContent = text;
 }
 
 async function refreshInfo() {
@@ -99,8 +112,9 @@ function renderChrome() {
   ui.chipWatch.title = info.watching
     ? 'timestone is saving every change in this folder.'
     : 'Nothing is saving changes right now. Run "timestone watch" in this folder to keep recording.';
-  ui.chipCount.textContent = `${info.versions} versions · ${info.files} files`;
-  ui.chipDisk.textContent = fmtBytes(info.diskBytes);
+  tickTo(ui.nFiles, info.files, (n) => String(n).padStart(3, '0'));
+  tickTo(ui.nVersions, info.versions, (n) => String(n).padStart(4, '0'));
+  ui.chipDisk.textContent = `disk ${fmtBytes(info.diskBytes)}`;
   ui.chipDisk.className = `chip dim${info.diskWarning ? ' warn' : ''}`;
   ui.chipDisk.title = info.diskWarning ? '.timestone is over 2 GB. Old versions can be pruned.' : 'Disk used by .timestone';
 }
@@ -130,8 +144,8 @@ function goLive() {
 
 function renderReadout() {
   const t = S.live ? Date.now() : S.t;
-  ui.readoutTime.textContent = fmtFull(t);
-  ui.readoutRel.textContent = S.live ? 'the present, following along live' : `${fmtAgo(t)}`;
+  ui.readoutTime.textContent = fmtIso(t);
+  ui.readoutRel.textContent = S.live ? `${fmtDayName(t)} · the present` : `${fmtDayName(t)} · ${fmtAgo(t)}`;
   ui.liveTag.classList.toggle('show', S.live);
   renderActions();
 }
@@ -167,7 +181,7 @@ async function loadTree() {
   S.byPath = new Map(data.files.map((f) => [f.path, f]));
   tree.render(data.files, data.sig);
   const n = data.files.filter((f) => f.status !== 'added').length;
-  ui.treeCount.textContent = `${n} file${n === 1 ? '' : 's'}`;
+  tickTo(ui.treeCount, n, (v) => `${String(v).padStart(3, '0')} file${v === 1 ? '' : 's'}`, 220);
   renderEmptyState();
   refreshPreview();
   renderActions();
@@ -215,7 +229,9 @@ function refreshPreview(force = false) {
     return;
   }
   const entry = currentEntry();
-  const key = `${S.selected}|${entry?.id}|${entry?.status}|${entry?.nowId}`;
+  // (a file that is not in the folder at this moment has no version of its own: then the event in force is what changes)
+  const inForce = entry ? '' : preview.activeIdAt(S.selected, S.live ? null : S.t);
+  const key = `${S.selected}|${entry?.id}|${entry?.status}|${entry?.nowId}|${inForce}`;
   if (!force && key === S.lastPreviewKey) return;
   S.lastPreviewKey = key;
   preview.show(S.selected, S.live ? null : S.t, entry);
@@ -240,7 +256,9 @@ async function reloadEverything() {
 }
 
 const refreshSoon = debounce(() => requestTree(), 160);
-function onVersions(rows) {
+function onVersions(allRows) {
+  const rows = allRows.filter((r) => r.id > S.info.maxId); // never count a version twice
+  if (rows.length === 0) return;
   S.info.versions += rows.length;
   S.info.maxId = rows.at(-1).id;
   timeline.addTimes(rows.map((r) => r.time_ms));
@@ -311,19 +329,21 @@ async function restoreFile() {
   const entry = currentEntry();
   if (!entry || S.live) return;
   ui.btnRestoreFile.disabled = true;
+  setStatus('RESTORING…');
   try {
     const r = await api.post('/api/restore-file', { path: entry.path, time: S.t });
     if (r.unchanged) {
       toast(`${entry.path} already matches this moment. Nothing changed.`);
     } else {
       toast(`Restored ${entry.path} to its version from ${fmtFull(r.fromMs)}.`, {
-        action: { label: 'Undo', onClick: () => undo('/api/restore-file', { path: entry.path, time: r.beforeMs }, `Put ${entry.path} back as it was.`) },
+        action: { label: 'Undo this restore', onClick: () => undo('/api/restore-file', { path: entry.path, time: r.beforeMs }, `Put ${entry.path} back as it was.`) },
       });
     }
     afterChange(entry.path);
   } catch (err) {
     toast(err.message, { type: 'error', ms: 14000 });
   } finally {
+    setStatus();
     renderActions();
   }
 }
@@ -338,6 +358,7 @@ async function restoreFolder() {
       return;
     }
     if (!(await confirmFolderRestore(plan, time))) return;
+    setStatus('RESTORING…');
     const r = await api.post('/api/restore-folder', { time, confirm: true });
     const parts = [`${r.restored} file${r.restored === 1 ? '' : 's'} restored`];
     if (r.trashed) parts.push(`${r.trashed} moved to ${r.trashDir.replaceAll('\\', '/')}`);
@@ -345,12 +366,14 @@ async function restoreFolder() {
       toast(`Restored with problems: ${r.problems.slice(0, 3).map((p) => `${p.path} (${p.message})`).join('; ')}${r.problems.length > 3 ? '…' : ''}`, { type: 'warn', ms: 20000 });
     }
     toast(`Folder restored: ${parts.join(', ')}.`, {
-      action: { label: 'Undo', onClick: () => undo('/api/restore-folder', { time: r.preMs, confirm: true }, 'Folder put back as it was before the restore.') },
+      action: { label: 'Undo this restore', onClick: () => undo('/api/restore-folder', { time: r.preMs, confirm: true }, 'Folder put back as it was before the restore.') },
       ms: 15000,
     });
     afterChange(null);
   } catch (err) {
     toast(err.message, { type: 'error', ms: 14000 });
+  } finally {
+    setStatus();
   }
 }
 
@@ -404,6 +427,11 @@ ui.btnDownload.addEventListener('click', (e) => {
   if (ui.btnDownload.getAttribute('aria-disabled') === 'true') e.preventDefault();
 });
 bus.on('jump', (t) => jumpTo(t));
+bus.on('file-events', (data) => {
+  timeline.setFileEvents(data);
+  ui.legend.hidden = !data; // the colour key only matters while a file's events are on the timeline
+});
+initCrt($('#btn-crt'));
 
 document.addEventListener('keydown', (e) => {
   if (modalIsOpen() || e.target.matches('input, textarea') || e.ctrlKey || e.metaKey || e.altKey) return;

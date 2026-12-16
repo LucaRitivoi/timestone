@@ -122,7 +122,11 @@ function pill(n, text, cls) {
   return p;
 }
 
-/** @param {{type?: 'ok'|'warn'|'error', action?: {label: string, onClick: () => void}, ms?: number}} [opts] */
+/**
+ * A message bar between the panels and the buttons. It sits in the page (it never floats over anything),
+ * so its Undo button can always be reached. Messages with an action (Undo) stay a little longer.
+ * @param {{type?: 'ok'|'warn'|'error', action?: {label: string, onClick: () => void}, ms?: number}} [opts]
+ */
 export function toast(message, { type = 'ok', action, ms = 9000 } = {}) {
   const node = el('div', `toast ${type}`);
   node.append(el('span', 'toast-text', message));
@@ -144,7 +148,9 @@ export function toast(message, { type = 'ok', action, ms = 9000 } = {}) {
   close.setAttribute('aria-label', 'Dismiss');
   close.addEventListener('click', dismiss);
   node.append(close);
-  $('#toasts').append(node);
+  const stack = $('#toasts');
+  stack.append(node);
+  while (stack.children.length > 3) stack.firstElementChild.remove(); // the oldest bars make room
   if (ms > 0) setTimeout(dismiss, ms);
   return dismiss;
 }

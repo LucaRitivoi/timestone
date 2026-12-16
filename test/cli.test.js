@@ -28,10 +28,50 @@ test('unknown commands and options get a friendly message', () => {
   assert.match(b.stderr, /timestone --help/);
 });
 
-test('commands from later milestones say so instead of failing mysteriously', () => {
-  const r = run(['prune']);
-  assert.equal(r.status, 1);
-  assert.match(r.stderr, /isn't built yet/);
+test('prune on a folder that was never watched says so and creates nothing', () => {
+  const { dir, cleanup } = tempFolder();
+  try {
+    const r = run(['prune'], dir);
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /isn't being watched yet/);
+    assert.equal(fs.existsSync(path.join(dir, '.timestone')), false);
+  } finally {
+    cleanup();
+  }
+});
+
+test('prune from the command line: --dry-run changes nothing, the real run thins out old versions', async () => {
+  const { dir, cleanup } = tempFolder();
+  try {
+    // old history made with a fake clock (a month ago), through the engine
+    const { Timestone } = await import('../src/engine.js');
+    const month = Date.now() - 30 * 86_400_000;
+    let t = month;
+    const ts = Timestone.open(dir, { now: () => t, autoPrune: false });
+    for (let i = 0; i < 6; i++) {
+      t = month + i * 60_000; // six saves within six minutes, a month ago
+      write(dir, 'essay.txt', `draft ${i}`);
+      await ts.snapshotPath('essay.txt');
+    }
+    t = Date.now();
+    write(dir, 'essay.txt', 'final');
+    await ts.snapshotPath('essay.txt');
+    await ts.close();
+
+    const dry = run(['prune', '--dry-run'], dir);
+    assert.equal(dry.status, 0, dry.stderr);
+    assert.match(dry.stdout, /would remove 5 old versions of 7/i);
+    assert.match(run(['status'], dir).stdout, /Versions:\s+7/);
+
+    const real = run(['prune'], dir);
+    assert.equal(real.status, 0, real.stderr);
+    assert.match(real.stdout, /Pruned 5 old versions \(2 kept\)/);
+    assert.match(run(['status'], dir).stdout, /Versions:\s+2/);
+    assert.equal(fs.readFileSync(path.join(dir, 'essay.txt'), 'utf8'), 'final'); // the owner's file is untouched
+    assert.match(run(['prune'], dir).stdout, /Nothing to prune/);
+  } finally {
+    cleanup();
+  }
 });
 
 test('status on a folder that was never watched says so and creates nothing', () => {

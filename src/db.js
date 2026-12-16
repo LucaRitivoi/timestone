@@ -88,6 +88,8 @@ export class VersionDB {
       ),
       versionAt: db.prepare('SELECT * FROM versions WHERE path = ? AND time_ms <= ? ORDER BY id DESC LIMIT 1'),
       getVersion: db.prepare('SELECT * FROM versions WHERE id = ?'),
+      allVersions: db.prepare('SELECT * FROM versions ORDER BY path, id'),
+      referenced: db.prepare('SELECT DISTINCT hash FROM versions WHERE hash IS NOT NULL'),
       history: db.prepare('SELECT * FROM versions WHERE path = ? ORDER BY id'),
       times: db.prepare('SELECT time_ms FROM versions ORDER BY id DESC LIMIT ?'),
       since: db.prepare('SELECT * FROM versions WHERE id > ? ORDER BY id LIMIT ?'),
@@ -155,6 +157,35 @@ export class VersionDB {
   /** The newest version row of one path, or undefined. */
   latest(path) {
     return this.stmts.latest.get(path);
+  }
+
+  /** Every row, grouped by path then oldest first (what prune looks at). */
+  allVersions() {
+    return this.stmts.allVersions.all();
+  }
+
+  /** The hashes of every stored content some version still points to. */
+  referencedHashes() {
+    return new Set(this.stmts.referenced.all().map((r) => r.hash));
+  }
+
+  /** Delete these version rows in one all-or-nothing step. Returns how many were removed. */
+  deleteVersions(ids) {
+    let removed = 0;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (let i = 0; i < ids.length; i += 500) {
+        const chunk = ids.slice(i, i + 500);
+        const marks = chunk.map(() => '?').join(',');
+        removed += Number(this.db.prepare(`DELETE FROM versions WHERE id IN (${marks})`).run(...chunk).changes);
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    return removed;
   }
 
   /** Newest row of every file that currently exists (not deleted). */

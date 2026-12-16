@@ -39,10 +39,52 @@ export class ObjectStore {
     return fs.existsSync(this.objectPath(hash));
   }
 
+  /**
+   * Mark an existing object as "used just now". Pruning only deletes objects nobody has touched
+   * recently, so a save that reuses an old object can never lose it to a prune running at the same time.
+   * Returns false if there is no such object.
+   */
+  touch(hash) {
+    try {
+      const now = new Date();
+      fs.utimesSync(this.objectPath(hash), now, now);
+      return true;
+    } catch (err) {
+      if (err.code === 'ENOENT') return false;
+      throw err;
+    }
+  }
+
+  /** Every stored object: { hash, size, mtimeMs } (used by prune to find unreferenced ones). */
+  *list() {
+    for (const sub of fs.readdirSync(this.objectsDir)) {
+      const dir = path.join(this.objectsDir, sub);
+      let names;
+      try {
+        names = fs.readdirSync(dir);
+      } catch {
+        continue;
+      }
+      for (const name of names) {
+        try {
+          const st = fs.statSync(path.join(dir, name));
+          if (st.isFile()) yield { hash: sub + name, size: st.size, mtimeMs: st.mtimeMs };
+        } catch {
+          // removed while we were looking
+        }
+      }
+    }
+  }
+
+  /** Delete one object (only prune does this, and only for contents no version points to). */
+  remove(hash) {
+    fs.rmSync(this.objectPath(hash), { force: true });
+  }
+
   /** Store contents (if not already stored). Returns the hash. */
   async put(buf, hash = sha256(buf)) {
     const target = this.objectPath(hash);
-    if (fs.existsSync(target)) return hash;
+    if (this.touch(hash)) return hash;
 
     const compressed = await gzip(buf);
     await fsp.mkdir(path.dirname(target), { recursive: true });

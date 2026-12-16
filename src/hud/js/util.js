@@ -35,6 +35,11 @@ export const fmtClock = (ms, seconds = true) => {
   return `${p2(d.getHours())}:${p2(d.getMinutes())}${seconds ? ':' + p2(d.getSeconds()) : ''}`;
 };
 export const fmtFull = (ms) => `${fmtDate(ms)} · ${fmtClock(ms)}`;
+/** "2026-12-16 15:20:11": the readout style of the big clock. */
+export const fmtIso = (ms) => {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${fmtClock(ms)}`;
+};
 
 /** "3 min ago", "2 h 5 min ago", "4 days ago" */
 export function fmtAgo(ms, now = Date.now()) {
@@ -101,3 +106,31 @@ export const bus = {
 };
 
 export const prefersReducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+const shown = new WeakMap(); // element -> the number it is showing (or heading for)
+
+/**
+ * Show a number in `node`, counting up (or down) to it like a data readout. The first time it counts up from 0.
+ * `format` turns the number into text, for example (n) => String(n).padStart(3, '0').
+ */
+export function tickTo(node, target, format = String, ms = 450) {
+  const state = shown.get(node) ?? { value: 0, frame: 0, first: true };
+  shown.set(node, state);
+  cancelAnimationFrame(state.frame);
+  const from = state.first ? 0 : state.value;
+  state.first = false;
+  if (from === target || prefersReducedMotion() || ms === 0) {
+    state.value = target;
+    node.textContent = format(target);
+    return;
+  }
+  const start = performance.now();
+  const step = (now) => {
+    const k = Math.min(1, (now - start) / ms);
+    state.value = Math.round(from + (target - from) * (1 - Math.pow(1 - k, 2)));
+    node.textContent = format(state.value);
+    if (k < 1) state.frame = requestAnimationFrame(step);
+    else state.value = target;
+  };
+  state.frame = requestAnimationFrame(step);
+}

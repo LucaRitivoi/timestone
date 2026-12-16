@@ -114,6 +114,42 @@ hudTest('only the HUD\'s own files are served (no path tricks)', async ({ hud })
   }
 });
 
+hudTest('the pixel font and the HUD scripts are served, and nothing else under fonts/ or js/', async ({ hud }) => {
+  const ask = (pathname) => rawRequest(hud, { pathname, headers: { host: `127.0.0.1:${hud.port}` } });
+  const font = await fetch(`${hud.url}fonts/VT323-Regular.ttf`);
+  assert.equal(font.status, 200);
+  assert.equal(font.headers.get('content-type'), 'font/ttf');
+  assert.equal(font.headers.get('x-content-type-options'), 'nosniff');
+  const bytes = Buffer.from(await font.arrayBuffer());
+  assert.deepEqual([...bytes.subarray(0, 4)], [0, 1, 0, 0]); // a real TrueType file
+  assert.ok(fs.existsSync(new URL('../src/hud/fonts/OFL.txt', import.meta.url)), 'the font license ships next to the font');
+  for (const p of ['/fonts/OFL.txt', '/fonts/nope.ttf', '/fonts/../package.json', '/fonts/..%2fhud.css', '/js/VT323-Regular.ttf', '/fonts/a.js', '/fonts/x/y.ttf', '/VT323-Regular.ttf.exe']) {
+    assert.equal((await ask(p)).status, 404, `${p} must not be served`);
+  }
+  assert.equal((await ask('/js/crt-boot.js')).status, 200);
+  const home = await fetch(hud.url);
+  assert.match(home.headers.get('content-security-policy'), /font-src 'self'/);
+  assert.match(home.headers.get('content-security-policy'), /script-src 'self'/); // still no inline scripts
+});
+
+test('the page keeps its message bars in the layout, never floating over other controls', () => {
+  const css = fs.readFileSync(new URL('../src/hud/hud.css', import.meta.url), 'utf8');
+  const html = fs.readFileSync(new URL('../src/hud/index.html', import.meta.url), 'utf8');
+  const rule = (selector) => new RegExp(`(?:^|\\n)${selector.replace('.', '\\.')}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? '';
+  for (const selector of ['.toasts', '.toast', '.banner']) {
+    assert.ok(rule(selector), `${selector} has a rule`);
+    assert.doesNotMatch(rule(selector), /position:\s*(fixed|absolute)/, `${selector} must stay in the flow of the page`);
+  }
+  // order in the page: panels, then the message bars, then the action buttons
+  const at = (needle) => html.indexOf(needle);
+  assert.ok(at('class="cols"') < at('id="toasts"') && at('id="toasts"') < at('class="actions"'));
+  assert.ok(at('id="banner"') < at('class="timeline-panel"'));
+  // the scanline overlay never takes clicks, and file contents sit above it
+  assert.match(rule('.crt-fx') + css.match(/html\.crt \.crt-fx\s*\{[^}]*\}/)?.[0], /pointer-events:\s*none/);
+  assert.match(rule('.viewer'), /z-index:\s*2/);
+  assert.match(rule('.history'), /z-index:\s*2/);
+});
+
 hudTest('paths that leave the folder are refused by the API', async ({ api }) => {
   for (const bad of ['../x', '..%5Cx', 'a/../../x', '.timestone/db.sqlite']) {
     assert.equal((await api.get(`/api/history?path=${bad}`)).status, 400, bad);
@@ -309,6 +345,29 @@ hudTest('the page is told about new versions as they happen (server-sent events)
     assert.equal(v.kind, 'add');
     ts.db.addLabel(Date.now(), 'a moment');
     await waitFor(() => events.some((e) => e.name === 'labels'), 3000, 'labels event');
+  } finally {
+    req.destroy();
+  }
+});
+
+hudTest('versions that were already there before the page connected are not announced again as new', async (ctx) => {
+  const { hud, dir, ts, api } = ctx;
+  write(dir, 'a.txt', 'one');
+  write(dir, 'b.txt', 'two');
+  await ts.scan(); // two versions exist, and nobody has the page open yet
+  await sleep(1000); // the server checks the database a couple of times a second
+  const info = await api.json('/api/info');
+  const events = [];
+  const req = http.get(`${hud.url}api/events`, (res) => {
+    res.on('data', (d) => {
+      for (const m of String(d).matchAll(/^event: (.*)$/gm)) events.push(m[1]);
+    });
+  });
+  try {
+    await waitFor(() => events.includes('hello'), 3000, 'hello event');
+    await sleep(1200); // long enough for several checks
+    assert.deepEqual(events.filter((e) => e === 'versions'), [], 'the page already counted these versions when it loaded');
+    assert.equal(info.versions, 2);
   } finally {
     req.destroy();
   }
