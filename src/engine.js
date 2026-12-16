@@ -432,6 +432,11 @@ export class Timestone extends EventEmitter {
     }
   }
 
+  /** Info about the timestone that is watching this folder right now (maybe another process), or null. */
+  isRunning() {
+    return this.#readLock();
+  }
+
   // ---------------------------------------------------------------- status
 
   status() {

@@ -5,6 +5,8 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { Timestone } from './engine.js';
 import { restoreFile } from './restore.js';
+import { startServer } from './server.js';
+import { openBrowser } from './open-browser.js';
 import { parseTime } from './timeparse.js';
 import { findWatchedRoot, toRel } from './paths.js';
 import { TimestoneError, formatBytes, formatAgo, formatDateTime } from './util.js';
@@ -14,22 +16,24 @@ const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.met
 const HELP = `timestone ${VERSION}: rewind any folder to any moment.
 
 Usage:
-  timestone                      Watch the current folder
-  timestone watch [folder]       Watch a folder (saves every version of every file)
+  timestone                      Watch the current folder and open the timeline in your browser
+  timestone watch [folder]       Watch a folder without opening the timeline
+  timestone open [folder]        Open the timeline for a folder that is (or was) watched
   timestone status [folder]      Show versions, disk used, oldest version, and whether it's running
   timestone restore <file> --to <time>
                                  Put one file back the way it was. Times: "2h ago", "yesterday 3pm",
                                  "15:30", "2026-12-16 09:30". The current version is saved first.
 
-Coming in later versions: open, prune, startup.
+Coming in later versions: prune, startup.
 
 Options:
+  --port <n>       Port for the timeline page (default 4949)
+  --no-open        Don't open the browser, just print the address
   -h, --help       Show this help
   -v, --version    Show the version
 `;
 
 const LATER = {
-  open: 'the timeline (milestone 3)',
   prune: 'pruning old versions (milestone 4)',
   startup: 'starting automatically with Windows (milestone 4)',
 };
@@ -69,7 +73,9 @@ export async function main(argv, io = {}) {
   const command = positionals[0] ?? 'watch';
   const folder = positionals[1] ?? cwd; // `timestone watch [folder]`, `timestone status [folder]`
   try {
-    if (command === 'watch') return await watch(folder, out, err, positionals.length === 0);
+    if (command === 'watch' && positionals.length > 0) return await watch(folder, out, err, { hud: false, values });
+    if (positionals.length === 0) return await watch(folder, out, err, { hud: true, values });
+    if (command === 'open') return await openHud(positionals[1] ? folder : (findWatchedRoot(cwd) ?? cwd), out, values);
     if (command === 'status') return await status(positionals[1] ? folder : (findWatchedRoot(cwd) ?? cwd), out);
     if (command === 'restore') return await restore(positionals[1], values.to, cwd, out);
     if (LATER[command]) {
@@ -87,7 +93,7 @@ export async function main(argv, io = {}) {
   }
 }
 
-async function watch(folder, out, err, bare) {
+async function watch(folder, out, err, { hud, values }) {
   const ts = Timestone.open(folder);
   ts.on('version', (v) => out(`${clock()}  ${v.kind.padEnd(8)}  ${v.path}`));
   ts.on('log', ({ level, message }) => {
@@ -95,9 +101,12 @@ async function watch(folder, out, err, bare) {
   });
 
   let result;
+  let server = null;
   try {
     result = await ts.start();
+    if (hud) server = await startHud(ts, values);
   } catch (e) {
+    await server?.close();
     await ts.close();
     throw e;
   }
@@ -112,22 +121,68 @@ async function watch(folder, out, err, bare) {
         : `Caught up: ${result.added} new, ${result.modified} changed, ${result.deleted} deleted while timestone was off.`,
     );
   }
-  if (bare) out('(The timeline window arrives in milestone 3. For now timestone just keeps the history.)');
+  if (server) announceHud(server, out, values);
   out('Press Ctrl+C to stop.');
 
   // Stay alive until the owner stops us; then save anything still waiting and shut down cleanly.
-  await new Promise((resolve) => {
+  await waitForStop(async () => {
+    out('\nStopping... saving anything still pending.');
+    await server?.close();
+    await ts.close();
+  });
+  return 0;
+}
+
+/** `timestone open`: just the timeline, for a folder that was watched before (nothing is recorded by this process). */
+async function openHud(folder, out, values) {
+  if (!Timestone.exists(folder)) {
+    out(`${folder} isn't being watched yet. Run "timestone" or "timestone watch" there first.`);
+    return 1;
+  }
+  const ts = Timestone.open(folder);
+  let server;
+  try {
+    server = await startHud(ts, values);
+  } catch (e) {
+    await ts.close();
+    throw e;
+  }
+  out(`Showing the history of ${ts.root}`);
+  if (!ts.isRunning()) out('Note: timestone is not watching this folder right now, so new changes are not being saved. Run "timestone watch" in it to keep recording.');
+  announceHud(server, out, values);
+  out('Press Ctrl+C to stop.');
+  await waitForStop(async () => {
+    await server.close();
+    await ts.close();
+  });
+  return 0;
+}
+
+function startHud(ts, values) {
+  let port = 4949;
+  if (values.port !== undefined) {
+    port = Number(values.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new TimestoneError(`"${values.port}" is not a valid port (use a number from 1 to 65535).`, 'EUSAGE');
+  }
+  return startServer(ts, { port, strictPort: values.port !== undefined });
+}
+
+function announceHud(server, out, values) {
+  out(`Timeline: ${server.url}`);
+  if (!values['no-open'] && !openBrowser(server.url)) out('(Could not open your browser: open that address yourself.)');
+}
+
+function waitForStop(onStop) {
+  return new Promise((resolve) => {
     let stopping = false;
     const stop = async () => {
       if (stopping) return;
       stopping = true;
-      out('\nStopping... saving anything still pending.');
-      await ts.close();
+      await onStop();
       resolve();
     };
     for (const signal of ['SIGINT', 'SIGTERM', 'SIGBREAK']) process.on(signal, stop);
   });
-  return 0;
 }
 
 async function restore(file, to, cwd, out) {

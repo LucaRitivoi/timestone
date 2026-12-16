@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>timestone</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/hud.css">
+</head>
+<body>
+  <div class="bg" aria-hidden="true"></div>
+
+  <header class="top">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+        <defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8dffcc"/><stop offset="1" stop-color="#00c98a"/></linearGradient></defs>
+        <polygon points="16,2 28,9 28,23 16,30 4,23 4,9" fill="rgba(0,40,26,0.8)" stroke="url(#lg)" stroke-width="2"/>
+        <path d="M16 9v7l5 3" fill="none" stroke="url(#lg)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <span class="wordmark">timestone</span>
+    </div>
+    <div class="folder"><span class="dim">folder</span> <b id="folder-name">&hellip;</b></div>
+    <div class="chips">
+      <span id="chip-watch" class="chip">&hellip;</span>
+      <span id="chip-count" class="chip dim"></span>
+      <span id="chip-disk" class="chip dim"></span>
+    </div>
+  </header>
+
+  <div id="banner" class="banner" role="status"></div>
+
+  <section class="timeline-panel" aria-label="Timeline">
+    <div class="readout">
+      <div class="readout-main">
+        <div id="readout-time" class="big-time">&hellip;</div>
+        <div class="readout-sub"><span id="live-tag" class="live-tag">LIVE</span><span id="readout-rel" class="dim"></span></div>
+      </div>
+      <div class="controls">
+        <button id="btn-prev" class="icon-btn" type="button" title="Previous version (&larr;)">&#9664;</button>
+        <button id="btn-next" class="icon-btn" type="button" title="Next version (&rarr;)">&#9654;</button>
+        <button id="btn-now" class="btn now" type="button" title="Jump to the present (End)">Now</button>
+        <span class="sep"></span>
+        <button id="btn-zoom-out" class="icon-btn" type="button" title="Zoom out (-)">&minus;</button>
+        <button id="btn-zoom-in" class="icon-btn" type="button" title="Zoom in (+). You can also scroll over the timeline.">+</button>
+        <button id="btn-fit" class="icon-btn wide" type="button" title="Show all history">Fit</button>
+      </div>
+    </div>
+    <div id="track" class="track" title="Scroll to zoom. Drag to pan. Click to jump. Drag the glowing handle to scrub.">
+      <canvas id="timeline"></canvas>
+      <div id="scrubber" class="scrubber"><div class="halo"></div><div class="line"></div><div class="grip"></div></div>
+      <div id="hover-tip" class="hover-tip"></div>
+    </div>
+  </section>
+
+  <main class="cols">
+    <section class="panel tree-panel" aria-label="Folder at this moment">
+      <div class="panel-head">
+        <span class="panel-title">Folder at this moment</span>
+        <span id="tree-count" class="dim"></span>
+        <label class="check"><input type="checkbox" id="show-added" checked><span>show new files</span></label>
+      </div>
+      <div id="tree" class="tree" role="tree"></div>
+    </section>
+
+    <section class="panel preview-panel" aria-label="Preview">
+      <div id="preview-head" class="preview-head"></div>
+      <div id="preview-body" class="preview-body"></div>
+      <div id="history" class="history hidden"></div>
+    </section>
+  </main>
+
+  <footer class="actions">
+    <button id="btn-restore-file" class="btn primary" type="button" disabled>Restore this file to this moment</button>
+    <button id="btn-restore-folder" class="btn danger-outline" type="button" disabled>Restore whole folder to this moment</button>
+    <button id="btn-label" class="btn" type="button">Add a label here</button>
+    <a id="btn-download" class="btn" download aria-disabled="true">Download this version</a>
+    <span id="action-hint" class="hint"></span>
+    <span class="keys dim">&larr; &rarr; step &middot; shift: this file &middot; End: now &middot; scroll: zoom</span>
+  </footer>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <div id="modal-root"></div>
+  <script type="module" src="/js/main.js"></script>
+</body>
+</html>
