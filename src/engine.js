@@ -86,6 +86,7 @@ export class Timestone extends EventEmitter {
     this.heartbeat = null;
     this.pruneTimer = null;
     this.pruning = null; // the automatic prune that is running right now, if any
+    this.scanFailed = false;
     this.catchUpFloor = 0; // while scanning: changes found are never dated before this
     this.lockFile = path.join(this.dir, 'running.json');
     this.logFile = path.join(this.dir, 'timestone.log');
@@ -365,9 +366,17 @@ export class Timestone extends EventEmitter {
       throw err;
     }
     process.on('exit', this.exitHandler);
-    // Remember when we were last running BEFORE saying "I'm running now": the scan needs the old value.
-    this.stoppedMs = this.#lastStopped();
-    this.#markAlive();
+    try {
+      // Remember when we were last running BEFORE saying "I'm running now": the scan needs the old value.
+      this.stoppedMs = this.#lastStopped();
+      this.#markAlive();
+    } catch (err) {
+      this.watcher.close(); // don't leave a watcher and a lock behind if we couldn't even start
+      this.watcher = null;
+      process.off('exit', this.exitHandler);
+      this.#releaseLock();
+      throw err;
+    }
     this.heartbeat = setInterval(() => {
       try {
         this.#markAlive();
@@ -378,6 +387,9 @@ export class Timestone extends EventEmitter {
     this.heartbeat.unref();
     try {
       return await this.scan();
+    } catch (err) {
+      this.scanFailed = true; // we did not finish catching up: don't claim "alive until now" when closing
+      throw err;
     } finally {
       this.stoppedMs = null;
       this.#scheduleAutoPrune();
@@ -465,7 +477,7 @@ export class Timestone extends EventEmitter {
     }
     this.pending.clear();
     await Promise.allSettled([...this.chains.values(), this.pruning]);
-    if (wasWatching) this.#markAlive(); // the last moment we were certainly running
+    if (wasWatching && !this.scanFailed) this.#markAlive(); // the last moment we were certainly running
     process.off('exit', this.exitHandler);
     this.#releaseLock();
     this.db.close();

@@ -107,8 +107,36 @@ test('never removes: the newest version of a file, baselines, or a deleted file\
     const now = local(2026, 8, 1);
     await prune(ts, { now });
     assert.equal(history(ts, 'old.txt').length, 1); // its only (newest, baseline) version
-    // the baseline stays, the delete is the newest row, the two edits in between were thinned out
-    assert.deepEqual(history(ts, 'gone.txt').map((v) => v.kind), ['baseline', 'delete']);
+    // the baseline stays, the delete is the newest row, g1 was thinned out, and g2, the file's LAST
+    // contents before it was deleted, stays too: a deleted file can always be brought back
+    const rows = history(ts, 'gone.txt');
+    assert.deepEqual(rows.map((v) => v.kind), ['baseline', 'modify', 'delete']);
+    assert.equal((await ts.store.get(rows[1].hash)).toString(), 'g2');
+  } finally {
+    await done();
+  }
+});
+
+test('a file edited and then deleted within the same hour keeps its last contents (the delete never replaces them)', async () => {
+  const { dir, ts, clock, save, done } = await setup();
+  try {
+    const hour = local(2026, 5, 4, 10);
+    await save('essay.txt', 'first draft', hour + 5 * 60_000);
+    await save('essay.txt', 'the final essay', hour + 20 * 60_000);
+    clock.t = hour + 30 * 60_000;
+    fs.rmSync(`${dir}/essay.txt`);
+    await ts.snapshotPath('essay.txt'); // deleted at 10:30
+    // some other file is saved later, so the clock has moved on a day
+    await save('other.txt', 'x', local(2026, 5, 5, 12));
+    const old = new Date(Date.now() - 3600e3); // let the objects be old enough for a prune to remove
+    for (const o of ts.store.list()) fs.utimesSync(ts.store.objectPath(o.hash), old, old);
+
+    await prune(ts, { now: local(2026, 5, 6, 12) });
+    const rows = history(ts, 'essay.txt');
+    assert.deepEqual(rows.map((v) => v.kind), ['modify', 'delete']);
+    assert.equal((await ts.store.get(rows[0].hash)).toString(), 'the final essay'); // still readable, so restorable
+    await restoreFile(ts, 'essay.txt', rows[0].time_ms);
+    assert.equal(fs.readFileSync(`${dir}/essay.txt`, 'utf8'), 'the final essay');
   } finally {
     await done();
   }

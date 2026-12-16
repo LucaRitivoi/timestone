@@ -35,6 +35,7 @@ export function planPrune(ts, { now = ts.now() } = {}) {
     const next = rows[i + 1];
     if (row.kind === 'baseline') keep.add(row.id);
     if (!sameFile(next)) keep.add(row.id); // the newest row of this file
+    if (!next || next.path !== row.path) keep.add(row.id); // ...and of each exact spelling of the path (case-only renames)
     if (row.kind === 'restore') {
       keep.add(row.id);
       if (sameFile(prev)) keep.add(prev.id);
@@ -44,17 +45,26 @@ export function planPrune(ts, { now = ts.now() } = {}) {
   // never remove: how every file looked at a labelled moment
   for (const label of ts.db.labels()) for (const row of ts.db.stateAt(label.time_ms)) keep.add(row.id);
 
-  // everything else: the newest version of each file in each hour / day / week survives
-  const newestInSlot = new Map(); // "file|slot" -> id
+  // everything else: the newest version of each file in each hour / day / week survives.
+  // A delete must never replace the contents before it: if the survivor of a slot is a delete, the newest
+  // row with contents in that slot survives too (otherwise "edit, then delete within the same hour" would
+  // lose the file's last contents for good).
+  const newestInSlot = new Map(); // "file|slot" -> newest row
+  const newestContentInSlot = new Map(); // "file|slot" -> newest row that has contents
   for (const row of rows) {
     const slot = slotOf(row.time_ms, now - row.time_ms, rules);
     if (slot === null) {
       keep.add(row.id);
       continue;
     }
-    newestInSlot.set(`${ts.key(row.path)}|${slot}`, row.id); // rows come oldest first, so the last one wins
+    const k = `${row.path}|${slot}`; // exact spelling: never merges two paths that merely look alike
+    newestInSlot.set(k, row); // rows come oldest first, so the last one wins
+    if (row.hash) newestContentInSlot.set(k, row);
   }
-  for (const id of newestInSlot.values()) keep.add(id);
+  for (const [k, row] of newestInSlot) {
+    keep.add(row.id);
+    if (!row.hash) keep.add(newestContentInSlot.get(k)?.id ?? row.id);
+  }
 
   const remove = rows.filter((r) => !keep.has(r.id));
   return { total: rows.length, remove, keptCount: rows.length - remove.length };
@@ -97,6 +107,8 @@ export async function prune(ts, { now = ts.now(), dryRun = false } = {}) {
   const referenced = ts.db.referencedHashes();
   for (const obj of ts.store.list()) {
     if (referenced.has(obj.hash) || Date.now() - obj.mtimeMs <= GRACE_MS) continue;
+    // look again right before deleting: a watcher in another process may have started using it a moment ago
+    if (ts.db.isReferenced(obj.hash) || Date.now() - ts.store.mtimeOf(obj.hash) <= GRACE_MS) continue;
     ts.store.remove(obj.hash);
     result.removedObjects++;
     result.freedBytes += obj.size;

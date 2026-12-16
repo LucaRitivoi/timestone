@@ -77,7 +77,8 @@ Options: `--port <n>` (default 4949), `--no-open`, `--dry-run`, `-h`/`--help`, `
 
 - Every version is kept for **24 hours**.
 - Then one per hour until a version is **7 days** old, one per day until **90 days** old, then one per week.
-- **Never removed:** the newest version of each file, the first-seen baselines, versions next to a restore,
+- **Never removed:** the newest version of each file, the last contents of a file that was deleted (so it can
+  always be brought back), the first-seen baselines, versions next to a restore,
   and files as they were at a labelled moment. Stored contents nobody points to are deleted, but only after
   they have been untouched for 10 minutes.
 - While watching, timestone applies these rules about once a day (`autoPrune`). Run `timestone prune` any time.

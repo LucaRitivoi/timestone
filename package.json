@@ -17,6 +17,14 @@
   "engines": {
     "node": ">=22.13"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LucaRitivoi/timestone.git"
+  },
+  "homepage": "https://github.com/LucaRitivoi/timestone#readme",
+  "bugs": {
+    "url": "https://github.com/LucaRitivoi/timestone/issues"
+  },
   "keywords": ["backup", "version-history", "time-machine", "file-history", "undo"],
   "license": "MIT"
 }

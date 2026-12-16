@@ -115,6 +115,34 @@ test('the command line: "startup on", "startup", "startup off"', { skip }, async
   }
 });
 
+test('a relative or "undefined" startup location is refused instead of creating a stray folder next to wherever you are', { skip }, () => {
+  const { overrides, watched, cleanup } = sandbox();
+  const stray = 'ts-stray-folder-that-must-not-appear';
+  try {
+    // the classic mistake: process.env.X = undefined stores the TEXT "undefined"; a path like that is relative
+    for (const bad of [{ startupDir: 'undefined' }, { home: 'undefined/.timestone' }, { startupDir: stray }, { home: stray }]) {
+      assert.throws(() => enableStartup(watched, { ...overrides, ...bad }), /full path/);
+      assert.throws(() => startupStatus(watched, { ...overrides, ...bad }), /full path/);
+      assert.throws(() => disableStartup(watched, { ...overrides, ...bad }), /full path/);
+    }
+    assert.equal(fs.existsSync(path.resolve(stray)), false);
+  } finally {
+    cleanup();
+  }
+});
+
+test('a folder with % in its path is refused (Windows would expand it inside the launcher)', { skip }, () => {
+  const { overrides, cleanup } = sandbox();
+  const odd = tempFolder('ts-100%-done');
+  try {
+    assert.throws(() => enableStartup(odd.dir, overrides), /containing "%"/);
+    assert.equal(startupStatus(odd.dir, overrides).on, false);
+  } finally {
+    odd.cleanup();
+    cleanup();
+  }
+});
+
 test('refuses to put a whole drive or the home folder on startup', { skip }, async () => {
   const lines = [];
   const code = await main(['startup', 'on', 'C:\\'], { out: (s) => lines.push(s), err: (s) => lines.push(s), cwd: 'C:\\' });

@@ -33,6 +33,8 @@ export class VersionDB {
       );
     }
     this.caseInsensitive = this.getMeta('case_insensitive') === '1';
+    // "does any version still use these contents?" (prune asks this for every unused stored file)
+    this.db.exec('CREATE INDEX IF NOT EXISTS versions_hash ON versions (hash)');
     this.#prepare();
   }
 
@@ -90,6 +92,7 @@ export class VersionDB {
       getVersion: db.prepare('SELECT * FROM versions WHERE id = ?'),
       allVersions: db.prepare('SELECT * FROM versions ORDER BY path, id'),
       referenced: db.prepare('SELECT DISTINCT hash FROM versions WHERE hash IS NOT NULL'),
+      isReferenced: db.prepare('SELECT 1 AS yes FROM versions WHERE hash = ? LIMIT 1'),
       history: db.prepare('SELECT * FROM versions WHERE path = ? ORDER BY id'),
       times: db.prepare('SELECT time_ms FROM versions ORDER BY id DESC LIMIT ?'),
       since: db.prepare('SELECT * FROM versions WHERE id > ? ORDER BY id LIMIT ?'),
@@ -167,6 +170,11 @@ export class VersionDB {
   /** The hashes of every stored content some version still points to. */
   referencedHashes() {
     return new Set(this.stmts.referenced.all().map((r) => r.hash));
+  }
+
+  /** Does any version still point at these contents? */
+  isReferenced(hash) {
+    return this.stmts.isReferenced.get(hash) !== undefined;
   }
 
   /** Delete these version rows in one all-or-nothing step. Returns how many were removed. */

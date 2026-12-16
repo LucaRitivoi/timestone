@@ -314,7 +314,13 @@ export class Preview {
       };
       move(e);
       stage.addEventListener('pointermove', move);
-      stage.addEventListener('pointerup', () => stage.removeEventListener('pointermove', move), { once: true });
+      const stop = () => {
+        stage.removeEventListener('pointermove', move);
+        stage.removeEventListener('pointerup', stop);
+        stage.removeEventListener('pointercancel', stop); // a cancelled touch must not leave the slider stuck to the pointer
+      };
+      stage.addEventListener('pointerup', stop);
+      stage.addEventListener('pointercancel', stop);
     });
     view.append(stage);
   }

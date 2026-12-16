@@ -20,7 +20,19 @@ function places(overrides = {}) {
     process.env.TIMESTONE_STARTUP_DIR ??
     path.join(process.env.APPDATA ?? path.join(os.homedir(), 'AppData', 'Roaming'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup');
   const home = overrides.home ?? process.env.TIMESTONE_HOME ?? path.join(os.homedir(), '.timestone');
-  return { startupDir, launcherDir: path.join(home, 'startup') };
+  return { startupDir: fullPath('the startup folder', startupDir), launcherDir: path.join(fullPath('the timestone settings folder', home), 'startup') };
+}
+
+/**
+ * A folder that came from outside (an environment variable or a test) must be a full path. A relative one,
+ * such as the text "undefined" left behind by `process.env.X = undefined`, would quietly create files in
+ * whatever folder the command happens to run in, which could be a folder timestone is watching.
+ */
+function fullPath(what, value) {
+  if (typeof value !== 'string' || !path.isAbsolute(value)) {
+    throw new TimestoneError(`${what} must be a full path (like C:\\Users\\you\\...), but it is "${value}". Check the TIMESTONE_STARTUP_DIR / TIMESTONE_HOME settings.`, 'EUSAGE');
+  }
+  return value;
 }
 
 function namesFor(folder, p) {
@@ -64,6 +76,11 @@ export function enableStartup(folder, overrides = {}) {
   const names = namesFor(folder, p);
   const cliPath = overrides.cliPath ?? CLI;
   const nodePath = overrides.nodePath ?? process.execPath;
+  // Windows expands %NAME% inside the launcher's command, so a path containing % would start the wrong thing.
+  const withPercent = [names.root, cliPath, nodePath].find((p) => p.includes('%'));
+  if (withPercent) {
+    throw new TimestoneError(`Can't set up startup for a path containing "%" (${withPercent}): Windows would misread it. Rename the folder and try again.`, 'EUSAGE');
+  }
 
   fs.mkdirSync(p.launcherDir, { recursive: true });
   fs.mkdirSync(p.startupDir, { recursive: true });

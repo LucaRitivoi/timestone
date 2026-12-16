@@ -24,10 +24,19 @@ export class ObjectStore {
     this.#cleanTmp();
   }
 
-  /** Leftovers from a crash in the middle of a write. Safe to remove: they were never referenced. */
+  /**
+   * Leftovers from a crash in the middle of a write. Safe to remove: they were never referenced.
+   * Only old ones: another timestone (the one watching, while this process just shows the timeline or runs
+   * `status`) may be writing a temp file right now.
+   */
   #cleanTmp() {
     for (const name of fs.readdirSync(this.tmpDir)) {
-      fs.rmSync(path.join(this.tmpDir, name), { force: true });
+      const file = path.join(this.tmpDir, name);
+      try {
+        if (Date.now() - fs.statSync(file).mtimeMs > 3600e3) fs.rmSync(file, { force: true });
+      } catch {
+        // already gone
+      }
     }
   }
 
@@ -51,7 +60,18 @@ export class ObjectStore {
       return true;
     } catch (err) {
       if (err.code === 'ENOENT') return false;
-      throw err;
+      // It exists but we can't refresh its time right now (antivirus, another program holding it): that must
+      // not make a save fail. The object is there, which is all the save needs.
+      return fs.existsSync(this.objectPath(hash));
+    }
+  }
+
+  /** When an object was last written or used (ms), or 0 if it is gone. */
+  mtimeOf(hash) {
+    try {
+      return fs.statSync(this.objectPath(hash)).mtimeMs;
+    } catch {
+      return 0;
     }
   }
 
