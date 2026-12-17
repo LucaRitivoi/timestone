@@ -1,5 +1,5 @@
 {
-  "name": "timestone",
+  "name": "@lucaritivoi/timestone",
   "version": "0.1.0",
   "description": "Rewind any folder to any moment. Quietly keeps every version of every file.",
   "type": "module",
@@ -16,6 +16,9 @@
   },
   "engines": {
     "node": ">=22.13"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "repository": {
     "type": "git",

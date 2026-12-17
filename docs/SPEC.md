@@ -10,7 +10,7 @@ change, and restore exactly what you need. It's version history for people who d
 
 ```bash
 cd my-essays
-npx timestone
+npx @lucaritivoi/timestone
 ```
 
 That starts watching the current folder and opens the timeline.

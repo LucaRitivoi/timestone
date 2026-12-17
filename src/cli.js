@@ -244,7 +244,7 @@ async function startup(action, folderArg, cwd, out) {
     out(`timestone will now watch ${r.folder} automatically when Windows starts (no window; see .timestone\\timestone.log).`);
     out('Turn it off again with: timestone startup off');
     if (r.temporaryInstall) {
-      out('Heads up: this copy of timestone lives in a temporary (npx) folder that may be cleaned up. For startup that keeps working, install it first: npm install -g timestone, then run "timestone startup on" again.');
+      out('Heads up: this copy of timestone lives in a temporary (npx) folder that may be cleaned up. For startup that keeps working, install it first: npm i -g @lucaritivoi/timestone, then run "timestone startup on" again.');
     }
   } else if (action === 'off') {
     const r = disableStartup(folder);

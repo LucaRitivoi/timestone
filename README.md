@@ -9,10 +9,17 @@ need. It is version history for people who don't use git: Word documents, images
 
 ```bash
 cd my-essays
-npx timestone
+npx @lucaritivoi/timestone
 ```
 
 That starts watching the current folder and opens the timeline in your browser.
+
+Prefer a permanent command? Install it once, then just type `timestone` in any folder:
+
+```bash
+npm i -g @lucaritivoi/timestone
+timestone
+```
 
 <!-- DEMO GIF: record and drop it at docs/demo.gif, then replace this comment with: ![timestone demo](docs/demo.gif) -->
 **Demo GIF: coming soon** (placeholder: the recording goes at `docs/demo.gif`).
